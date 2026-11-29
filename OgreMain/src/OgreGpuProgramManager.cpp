@@ -43,6 +43,10 @@ THE SOFTWARE.
 
 namespace Ogre
 {
+    /// (Jahshaka, the use defect) this thread's JahReplayScope depth: a replay's finds and adds mark no use
+    static thread_local int sJahReplayDepth = 0;
+    GpuProgramManager::JahReplayScope::JahReplayScope() { ++sJahReplayDepth; }
+    GpuProgramManager::JahReplayScope::~JahReplayScope() { --sJahReplayDepth; }
     //-----------------------------------------------------------------------
     template <>
     GpuProgramManager *Singleton<GpuProgramManager>::msSingleton = 0;
@@ -278,7 +282,8 @@ namespace Ogre
         if( itor != mMicrocodeCache.end() )
         {
             *outMicrocode = &itor->second;
-            mJahUsedMicrocode.insert( hashKey );  // (Jahshaka) F10: used this launch
+            if( !sJahReplayDepth )
+                mJahUsedMicrocode.insert( hashKey );  // (Jahshaka) F10: used this launch (a replay's find is not)
             return true;
         }
         else
@@ -309,7 +314,8 @@ namespace Ogre
         {
             foundIter->second = microcode;
         }
-        mJahUsedMicrocode.insert( hashKey );  // (Jahshaka) F10: made this launch is used this launch
+        if( !sJahReplayDepth )
+            mJahUsedMicrocode.insert( hashKey );  // (Jahshaka) F10: made this launch is used (a replay's add is not)
 
         // if cache is modified, mark it as dirty.
         // We don't check foundIter->second == microcode
@@ -349,6 +355,23 @@ namespace Ogre
         ScopedLock lock( mMicrocodeCacheMutex );
         out = mMicrocodeCache;
         outUsed = mJahUsedMicrocode;
+    }
+    //---------------------------------------------------------------------
+    void GpuProgramManager::_jahMarkMicrocodeUsed( const GpuProgram &program )
+    {
+        const String &key = program._jahMicrocodeCacheKey();
+        if( key.empty() )
+            return;
+        const Hash hashKey = computeHashWithRenderSystemName( key );  // once: at a recipe's first find
+        ScopedLock lock( mMicrocodeCacheMutex );
+        if( mMicrocodeCache.find( hashKey ) != mMicrocodeCache.end() )
+            mJahUsedMicrocode.insert( hashKey );
+    }
+    //---------------------------------------------------------------------
+    size_t GpuProgramManager::_jahUsedMicrocodeCount() const
+    {
+        ScopedLock lock( mMicrocodeCacheMutex );
+        return mJahUsedMicrocode.size();
     }
     //---------------------------------------------------------------------
     void GpuProgramManager::saveMicrocodeCache( DataStreamPtr stream, const MicrocodeMap &microcodes )

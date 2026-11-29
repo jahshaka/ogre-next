@@ -559,6 +559,11 @@ namespace Ogre
         /// (Jahshaka) counts one failed load; called where the load's exception is caught
         static void _jahNoteCompileError();
 
+        /// (Jahshaka, SHADER-SYSTEM-1, the use defect) The key this program's microcode is cached under, as its load
+        /// read or added it (GpuProgramManager::_jahMarkMicrocodeUsed marks it at a replayed recipe's first find);
+        /// empty for a program whose render system caches none.
+        virtual const String &_jahMicrocodeCacheKey() const { return BLANKSTRING; }
+
         /** Reset a compile error if it occurred, allowing the load to be retried
          */
         virtual void resetCompileError() { mCompileError = false; }

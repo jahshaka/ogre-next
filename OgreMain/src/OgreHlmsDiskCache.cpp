@@ -32,6 +32,7 @@ THE SOFTWARE.
 
 #include "Hash/MurmurHash3.h"
 
+#include "OgreGpuProgramManager.h"
 #include "OgreHlmsManager.h"
 #include "OgreLogManager.h"
 #include "OgreProfiler.h"
@@ -425,6 +426,9 @@ namespace Ogre
 #    endif
 #endif
 
+        // (Jahshaka, the use defect) A REPLAY IS NO USE: this thread's finds and adds of microcode mark none; a draw's
+        // first find of a replayed recipe marks its programs' (Hlms::createShaderCacheEntry, makeAsyncPsoJob)
+        GpuProgramManager::JahReplayScope replay;
         Hlms *hlms = jobParams.hlms;
         const uint32 numEntries = jobParams.numEntries;
         const bool templatesOutOfDate = jobParams.templatesOutOfDate;

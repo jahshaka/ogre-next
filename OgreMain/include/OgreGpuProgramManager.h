@@ -308,6 +308,21 @@ namespace Ogre
         /// (Jahshaka, SHADER-SYSTEM-1 F10) ...and, in the same lock, the keys of the entries USED since the map was
         /// loaded (hit by getMicrocodeFromCache or added): the host stamps them and drops what no launch used for long.
         void copyMicrocodeCache( MicrocodeMap &out, HashSet &outUsed ) const;
+        /// (Jahshaka, SHADER-SYSTEM-1, the use defect) A REPLAY IS NO USE: while a thread holds this scope (the cache's
+        /// replay bodies: HlmsDiskCache's compile threads, HlmsCompute's replay code job), the microcode it finds or adds
+        /// is NOT marked used; a draw's or a dispatch's FIRST find of a replayed recipe marks its programs'
+        /// (_jahMarkMicrocodeUsed), so an undrawn recipe's microcode ages with its recipe. PER THREAD: the compute
+        /// replay runs on the service beside the frames, whose own finds and adds still mark.
+        struct _OgreExport JahReplayScope
+        {
+            JahReplayScope();
+            ~JahReplayScope();
+        };
+        /// Marks the microcode `program` loaded as used this launch (its GpuProgram::_jahMicrocodeCacheKey; an empty
+        /// key or an entry not in the map: nothing).
+        void _jahMarkMicrocodeUsed( const GpuProgram &program );
+        /// The entries used since the map was loaded (ShaderCacheStats.microcodeUsedThisRun).
+        size_t _jahUsedMicrocodeCount() const;
         /** Loads the microcode cache from disk.
         @param stream The source stream
         */

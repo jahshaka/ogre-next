@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include "OgreDepthBuffer.h"
 #include "OgreFileSystem.h"
 #include "OgreForward3D.h"
+#include "OgreGpuProgramManager.h"
 #include "OgreHighLevelGpuProgram.h"
 #include "OgreHighLevelGpuProgramManager.h"
 #include "OgreHlmsAsyncCompiler.h"
@@ -294,6 +295,15 @@ namespace Ogre
     /// (Jahshaka) getJahBuiltInFrame / getJahCompiledInFrame's totals.
     static std::atomic<uint64> sJahBuiltInFrame{ 0u };
     static std::atomic<uint64> sJahCompiledInFrame{ 0u };
+    /// (Jahshaka, the use defect) a replayed recipe's FIRST find by a draw: its programs' microcode is used this launch
+    /// (the replay that compiled them marked none: GpuProgramManager::JahReplayScope)
+    static void jahMarkProgramsUsed( const GpuProgramPtr ( &shaders )[NumShaderTypes] )
+    {
+        GpuProgramManager &gpm = GpuProgramManager::getSingleton();
+        for( size_t i = 0; i < NumShaderTypes; ++i )
+            if( shaders[i] )
+                gpm._jahMarkMicrocodeUsed( *shaders[i] );
+    }
     uint64 Hlms::getJahBuiltInFrame() { return sJahBuiltInFrame.load( std::memory_order_relaxed ); }
     uint64 Hlms::getJahCompiledInFrame() { return sJahCompiledInFrame.load( std::memory_order_relaxed ); }
     static uint32 jahNextCodeCacheGeneration() { return ++sJahCodeCacheGenerations; }
@@ -3030,6 +3040,7 @@ namespace Ogre
             bool bIsInCache;
 
             uint32_t shaderCounter = 0u;
+            bool jahFirstFind = false;
             {
                 ScopedLock lock( mMutex );
                 ShaderCodeCacheVec::iterator itCodeCache =
@@ -3038,6 +3049,7 @@ namespace Ogre
 
                 if( bIsInCache )
                 {
+                    jahFirstFind = !itCodeCache->jahUsed;  // a replayed recipe's first find (the use defect)
                     itCodeCache->jahUsed = true;  // (Jahshaka) F10: found is used
                     // This requires the mutex as itCodeCache could be invalidated
                     for( size_t i = 0; i < NumShaderTypes; ++i )
@@ -3053,6 +3065,10 @@ namespace Ogre
             {
                 // This can be done in parallel, as we've copied what itCodeCache needed
                 codeCache.mergedCache.setProperties.swap( mT[tid].setProperties );
+                // (Jahshaka, the use defect) ITS PROGRAMS' MICROCODE IS USED NOW: a replay marked none. Outside
+                // mMutex (the microcode's lock is never taken inside it).
+                if( jahFirstFind )
+                    jahMarkProgramsUsed( codeCache.shaders );
             }
             jahFromCachedCode = bIsInCache;
         }
@@ -4465,12 +4481,14 @@ namespace Ogre
             job->mCodeCache.mergedCache.setProperties = mT[tid].setProperties;
             job->mCodeCache.jahUsed = true;  // (Jahshaka) F10: as createShaderCacheEntry's
 
+            bool jahFirstFind = false;
             {
                 ScopedLock lock( mMutex );
                 ShaderCodeCacheVec::const_iterator itCodeCache =
                     std::find( mShaderCodeCache.begin(), mShaderCodeCache.end(), job->mCodeCache );
                 if( itCodeCache != mShaderCodeCache.end() )
                 {
+                    jahFirstFind = !itCodeCache->jahUsed;  // a replayed recipe's first find (the use defect)
                     itCodeCache->jahUsed = true;  // (Jahshaka) F10: found is used
                     for( size_t i = 0; i < NumShaderTypes; ++i )
                         job->mCodeCache.shaders[i] = itCodeCache->shaders[i];
@@ -4481,6 +4499,8 @@ namespace Ogre
                     job->mShaderCounter = mShadersGenerated++;
                 }
             }
+            if( jahFirstFind )
+                jahMarkProgramsUsed( job->mCodeCache.shaders );  // outside mMutex, as createShaderCacheEntry's
 
             // ---- createShaderCacheEntry's PSO, from the merged (pre-template) set: the same
             // set its code-cache-hit path derives the PSO from ----

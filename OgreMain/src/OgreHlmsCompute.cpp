@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include "Compositor/OgreCompositorShadowNode.h"
 #include "Hash/MurmurHash3.h"
 #include "OgreFileSystem.h"
+#include "OgreGpuProgramManager.h"
 #include "OgreHighLevelGpuProgram.h"
 #include "OgreHighLevelGpuProgramManager.h"
 #include "OgreHlmsAsyncCompiler.h"
@@ -380,15 +381,23 @@ namespace Ogre
                 "HlmsCompute: '" + r.name + ( bJoined ? "' joined its code job" : "' found no code job to join" ) +
                 " in " + StringConverter::toString( ms, 4 ) + " ms on the main thread (no template parse)" );
         }
+        bool found = false, jahFirstHit = false;
         {
             ScopedLock lock( mMutex );
             CompiledShaderMap::const_iterator program = mCompiledShaderCache.find( programKey );
             if( program != mCompiledShaderCache.end() )
             {
                 outProgram = program->second;
-                mJahUsedRecords.insert( inputKey );  // (Jahshaka) F10: a hit is a use
-                return &r;
+                found = true;
+                // (Jahshaka) F10: a hit is a use; its FIRST marks the program's microcode (a replay marked none)
+                jahFirstHit = mJahUsedRecords.insert( inputKey ).second;
             }
+        }
+        if( found )
+        {
+            if( jahFirstHit && outProgram )  // outside mMutex (the microcode's lock is never taken inside it)
+                GpuProgramManager::getSingleton()._jahMarkMicrocodeUsed( *outProgram );
+            return &r;
         }
         // THE BOOST (SHADER-SYSTEM-1 7.5): the asynchronous request never waits and never parses past its record's job
         // in flight: a queued REPLAY job moves to the front of the frame's own queue, and the request goes pending on it
@@ -552,6 +561,10 @@ namespace Ogre
                         bCached = true;
                     }
                 }
+                // (Jahshaka, the use defect) a parse that finds its program built - perhaps by a replay, which marks
+                // no use - uses its microcode now (outside mMutex)
+                if( bCached && shader )
+                    GpuProgramManager::getSingleton()._jahMarkMicrocodeUsed( *shader );
                 if( !bCached )
                 {
                     HighLevelGpuProgramManager *gpuProgramManager =
@@ -1147,6 +1160,9 @@ namespace Ogre
             if( itor != mCompiledShaderCache.end() )
                 request.mShader = itor->second;
         }
+        // (Jahshaka, the use defect) as the synchronous parse's: a found program's microcode is used now
+        if( request.mShader )
+            GpuProgramManager::getSingleton()._jahMarkMicrocodeUsed( *request.mShader );
         if( !request.mShader )
         {
             HighLevelGpuProgramManager *gpuProgramManager = HighLevelGpuProgramManager::getSingletonPtr();
@@ -1370,6 +1386,9 @@ namespace Ogre
     //-----------------------------------------------------------------------------------
     void HlmsCompute::AsyncCodeJob::run( size_t /*tid*/ )
     {
+        // (Jahshaka, the use defect) A REPLAY IS NO USE, on the service's thread beside the frames: the microcode this
+        // job finds or adds marks none; a dispatch's first hit of its record marks it (jahHit)
+        GpuProgramManager::JahReplayScope replay;
         const JahCodeRecord &r = *mRecord;
         Hash programKey;
         programKey.hashVal[0] = r.programKey[0];
