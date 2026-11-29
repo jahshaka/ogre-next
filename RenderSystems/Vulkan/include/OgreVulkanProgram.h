@@ -91,6 +91,8 @@ namespace Ogre
         bool getPassTransformStates() const override;
         bool getPassSurfaceAndLightStates() const override;
         bool getPassFogStates() const override;
+        /// (Jahshaka, SHADER-SYSTEM-1, the use defect) the key loadFromSource captured (empty: not cacheable)
+        const String &_jahMicrocodeCacheKey() const override { return mMicrocodeCacheKey; }
 
         void setRootLayout( GpuProgramType type, const RootLayout &rootLayout ) override;
         void unsetRootLayout() override;
