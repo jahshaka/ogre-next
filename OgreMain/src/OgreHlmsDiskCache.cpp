@@ -47,6 +47,7 @@ THE SOFTWARE.
 #include <algorithm>
 #include <limits>
 #include <atomic>
+#include <type_traits>
 
 namespace Ogre
 {
@@ -1005,6 +1006,59 @@ namespace Ogre
         }
         return count;
     }
+    // (Jahshaka) EVERY ENUM AND EVERY BOOL BYTE CHECKED BEFORE USE: upstream stored each enum's raw bytes and read them
+    // back unchecked, so a value no enumerator names reached the switches and tables that take it (the input layout's
+    // vertex sizes, the API's blend, compare and topology translations). A value outside its enum's range, or a bool
+    // byte other than 0 or 1, is refused like a count that disagrees with its bytes.
+    static void jahCheckValue( DataStreamPtr &dataStream, const bool legal, const int64 value, const char *what )
+    {
+        if( !legal )
+        {
+            jahRefuse( dataStream,
+                       String( what ) + " " + std::to_string( value ) + " is no value of its type" );
+        }
+    }
+    template <typename T>
+    static void jahCheckRange( DataStreamPtr &dataStream, const T value, const int64 first, const int64 last,
+                               const char *what )
+    {
+        const int64 v = static_cast<int64>( value );
+        jahCheckValue( dataStream, v >= first && v <= last, v, what );
+    }
+    /// An enum read as its underlying integer, checked against [first, last] before it is one.
+    template <typename E>
+    static E jahReadEnum( DataStreamPtr &dataStream, const int64 first, const int64 last, const char *what )
+    {
+        typename std::underlying_type<E>::type raw;
+        jahReadWhole( dataStream, &raw, sizeof( raw ) );
+        jahCheckRange( dataStream, raw, first, last, what );
+        return static_cast<E>( raw );
+    }
+    static void jahCheckStencilOp( DataStreamPtr &dataStream, const StencilStateOp &op )
+    {
+        jahCheckRange( dataStream, op.stencilFailOp, SOP_KEEP, SOP_INVERT, "a stencil fail operation" );
+        jahCheckRange( dataStream, op.stencilPassOp, SOP_KEEP, SOP_INVERT, "a stencil pass operation" );
+        jahCheckRange( dataStream, op.stencilDepthFailOp, SOP_KEEP, SOP_INVERT,
+                       "a stencil depth-fail operation" );
+        jahCheckRange( dataStream, op.compareOp, CMPF_ALWAYS_FAIL, NUM_COMPARE_FUNCTIONS - 1,
+                       "a stencil compare function" );
+    }
+    /// The pass a PSO was built for, read whole as saveTo wrote it: its enums and its stencil's enable byte.
+    static void jahCheckPass( DataStreamPtr &dataStream, const HlmsPassPso &pass )
+    {
+        jahCheckRange( dataStream, pass.stencilParams.enabled, 0, 1, "the stencil's enable byte" );
+        jahCheckStencilOp( dataStream, pass.stencilParams.stencilFront );
+        jahCheckStencilOp( dataStream, pass.stencilParams.stencilBack );
+        for( size_t i = 0u; i < OGRE_MAX_MULTIPLE_RENDER_TARGETS; ++i )
+        {
+            jahCheckRange( dataStream, pass.colourFormat[i], PFG_UNKNOWN, PFG_COUNT - 1, "a colour format" );
+            jahCheckRange( dataStream, pass.resolveColourFormat[i], PFG_UNKNOWN, PFG_COUNT - 1,
+                           "a resolve colour format" );
+        }
+        jahCheckRange( dataStream, pass.depthFormat, PFG_UNKNOWN, PFG_COUNT - 1, "the depth format" );
+        jahCheckRange( dataStream, pass.sampleDescription.getMsaaPattern(), MsaaPatterns::Undefined,
+                       MsaaPatterns::CenterZero, "the MSAA pattern" );
+    }
     //-----------------------------------------------------------------------------------
     template <typename T>
     void read( DataStreamPtr &dataStream, T &value )
@@ -1023,14 +1077,15 @@ namespace Ogre
     {
         uint8 valueU8;
         jahReadWhole( dataStream, &valueU8, sizeof( valueU8 ) );
+        jahCheckRange( dataStream, valueU8, 0, 1, "a bool byte" );
         value = valueU8 != 0u;
     }
     template <>
     bool read<bool>( DataStreamPtr &dataStream )
     {
-        uint8 value;
-        jahReadWhole( dataStream, &value, sizeof( value ) );
-        return value != 0u;
+        bool value;
+        read( dataStream, value );
+        return value;
     }
     //-----------------------------------------------------------------------------------
     void HlmsDiskCache::load( DataStreamPtr &dataStream, IdString &hashedString )
@@ -1149,10 +1204,13 @@ namespace Ogre
 
         read( dataStream, mCache.templateHash );
         read( dataStream, mCache.type );
+        jahCheckRange( dataStream, mCache.type, HLMS_LOW_LEVEL, HLMS_MAX - 1, "the Hlms type" );
         load( dataStream, mShaderProfile );
 
         read<uint16>( dataStream, mNativeShadingLangVer );
         read<uint8>( dataStream, mPrecisionMode );
+        jahCheckRange( dataStream, mPrecisionMode, Hlms::PrecisionFull32, Hlms::PrecisionRelaxed,
+                       "the precision mode" );
         read<bool>( dataStream, mFastShaderBuildHack );
 
         {
@@ -1211,39 +1269,66 @@ namespace Ogre
 
                     for( size_t k = 0; k < numVertexElements2; ++k )
                     {
-                        VertexElementType type = read<VertexElementType>( dataStream );
-                        VertexElementSemantic semantic = read<VertexElementSemantic>( dataStream );
+                        // (Jahshaka) 5 and 7 are the retired VET_SHORT1 / VET_SHORT3: no enumerator names them
+                        const VertexElementType type = jahReadEnum<VertexElementType>(
+                            dataStream, VET_FLOAT1, VET_HALF4, "a vertex element's type" );
+                        jahCheckValue( dataStream, type != 5 && type != 7, type, "a vertex element's type" );
+                        const VertexElementSemantic semantic = jahReadEnum<VertexElementSemantic>(
+                            dataStream, VES_POSITION, VES_COUNT, "a vertex element's semantic" );
                         uint32 instancingStepRate = read<uint32>( dataStream );
                         vertexElements.push_back( VertexElement2( type, semantic ) );
                         vertexElements.back().mInstancingStepRate = instancingStepRate;
                     }
                 }
 
-                read( dataStream, pso.pso.operationType );
+                // (Jahshaka) a topology is a base list/strip/fan/patch (1-38), its adjacency bit only on a line or
+                // triangle list or strip (2-5)
+                pso.pso.operationType = jahReadEnum<OperationType>( dataStream, OT_POINT_LIST,
+                                                                    OT_TRIANGLE_STRIP_ADJ, "the operation type" );
+                {
+                    const int64 base = pso.pso.operationType & ~int64( OT_DETAIL_ADJACENCY_BIT );
+                    const bool adjacent = ( pso.pso.operationType & OT_DETAIL_ADJACENCY_BIT ) != 0;
+                    jahCheckValue( dataStream,
+                                   base >= OT_POINT_LIST && base <= OT_PATCH_32_CONTROL_POINT &&
+                                       ( !adjacent || ( base >= OT_LINE_LIST && base <= OT_TRIANGLE_STRIP ) ),
+                                   pso.pso.operationType, "the operation type" );
+                }
                 read( dataStream, pso.pso.enablePrimitiveRestart );
                 read( dataStream, pso.pso.sampleMask );
                 read( dataStream, pso.pso.pass );
+                jahCheckPass( dataStream, pso.pso.pass );
 
                 read( dataStream, pso.macroblock.mScissorTestEnabled );
                 read( dataStream, pso.macroblock.mDepthClamp );
                 read( dataStream, pso.macroblock.mDepthCheck );
                 read( dataStream, pso.macroblock.mDepthWrite );
-                read( dataStream, pso.macroblock.mDepthFunc );
+                pso.macroblock.mDepthFunc = jahReadEnum<CompareFunction>(
+                    dataStream, CMPF_ALWAYS_FAIL, NUM_COMPARE_FUNCTIONS - 1, "the depth function" );
                 read( dataStream, pso.macroblock.mDepthBiasConstant );
                 read( dataStream, pso.macroblock.mDepthBiasSlopeScale );
-                read( dataStream, pso.macroblock.mCullMode );
-                read( dataStream, pso.macroblock.mPolygonMode );
+                pso.macroblock.mCullMode =
+                    jahReadEnum<CullingMode>( dataStream, CULL_NONE, CULL_ANTICLOCKWISE, "the culling mode" );
+                pso.macroblock.mPolygonMode =
+                    jahReadEnum<PolygonMode>( dataStream, PM_POINTS, PM_SOLID, "the polygon mode" );
 
                 read( dataStream, pso.blendblock.mAlphaToCoverage );
+                jahCheckRange( dataStream, pso.blendblock.mAlphaToCoverage, HlmsBlendblock::A2cDisabled,
+                               HlmsBlendblock::A2cEnabledMsaaOnly, "the alpha-to-coverage setting" );
                 read( dataStream, pso.blendblock.mBlendChannelMask );
                 read( dataStream, pso.blendblock.mIsTransparent );
                 read( dataStream, pso.blendblock.mSeparateBlend );
-                read( dataStream, pso.blendblock.mSourceBlendFactor );
-                read( dataStream, pso.blendblock.mDestBlendFactor );
-                read( dataStream, pso.blendblock.mSourceBlendFactorAlpha );
-                read( dataStream, pso.blendblock.mDestBlendFactorAlpha );
-                read( dataStream, pso.blendblock.mBlendOperation );
-                read( dataStream, pso.blendblock.mBlendOperationAlpha );
+                pso.blendblock.mSourceBlendFactor = jahReadEnum<SceneBlendFactor>(
+                    dataStream, SBF_ONE, SBF_ONE_MINUS_SOURCE_ALPHA, "the source blend factor" );
+                pso.blendblock.mDestBlendFactor = jahReadEnum<SceneBlendFactor>(
+                    dataStream, SBF_ONE, SBF_ONE_MINUS_SOURCE_ALPHA, "the destination blend factor" );
+                pso.blendblock.mSourceBlendFactorAlpha = jahReadEnum<SceneBlendFactor>(
+                    dataStream, SBF_ONE, SBF_ONE_MINUS_SOURCE_ALPHA, "the source alpha blend factor" );
+                pso.blendblock.mDestBlendFactorAlpha = jahReadEnum<SceneBlendFactor>(
+                    dataStream, SBF_ONE, SBF_ONE_MINUS_SOURCE_ALPHA, "the destination alpha blend factor" );
+                pso.blendblock.mBlendOperation = jahReadEnum<SceneBlendOperation>(
+                    dataStream, SBO_ADD, SBO_MAX, "the blend operation" );
+                pso.blendblock.mBlendOperationAlpha = jahReadEnum<SceneBlendOperation>(
+                    dataStream, SBO_ADD, SBO_MAX, "the alpha blend operation" );
 
                 // We retrieve the Macroblock & Blendblock from HlmsManager and immediately remove them
                 // This allows us to create a permanent pointer, while the actual internal pointer is
