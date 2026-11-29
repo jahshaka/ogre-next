@@ -2808,6 +2808,7 @@ namespace Ogre
             const String filename = ShaderFiles[i] + mShaderFileExt;
             if( mDataFolder->exists( filename ) )
             {
+                const double jahParseStart = RenderSystem::_jahReportMs();  // (Jahshaka) the report's parse entry
                 if( mShaderProfile == "glsl" || mShaderProfile == "glslvk" )  // TODO: String comparision
                 {
                     setProperty( tid, HlmsBaseProp::GL3Plus,
@@ -2932,6 +2933,16 @@ namespace Ogre
                                          static_cast<std::streamsize>( outString.size() ) );
                 }
 
+                {
+                    // (Jahshaka, SHADER-SYSTEM-1 stage 8) THE PARSE's COST, one entry per stage of the recipe
+                    const String jahName = StringConverter::toString( uniqueName ) + ShaderFiles[i];
+                    RenderSystem::JahCompileEntry e =
+                        RenderSystem::_jahEntry( RenderSystem::JahKindParse, jahName.c_str(), jahParseStart );
+                    e.hostMs = RenderSystem::_jahReportMs() - jahParseStart;
+                    e.result = syntaxError ? RenderSystem::JahFailed : RenderSystem::JahMade;
+                    RenderSystem::_jahNoteCompile( e );
+                }
+
                 // Don't create and compile if template requested not to
                 if( !getProperty( tid, HlmsBaseProp::DisableStage ) )
                 {
@@ -2967,6 +2978,19 @@ namespace Ogre
         // shader compiled in the frame. Three reads took the first for the second (#88, #96, #104).
         const bool jahLogInFrame = ( tid == kNoTid || tid < kAsyncTidBase ) && mHlmsManager &&
                                    mHlmsManager->getAsyncCompiler()->isRunning();
+        // (Jahshaka, stage 8) THE COMPILE REPORT's in-frame mark: every compile this build makes (its parses, its
+        // shaders, its pipeline) was waited on by a frame, on the line's own condition
+        struct JahInFrameScope
+        {
+            bool on;
+            ~JahInFrameScope()
+            {
+                if( on )
+                    RenderSystem::_jahSetInFrame( false );
+            }
+        } jahInFrame = { jahLogInFrame };
+        if( jahLogInFrame )
+            RenderSystem::_jahSetInFrame( true );
         bool jahFromCachedCode = false;
 
         // Set the properties by merging the cache from the pass, with the cache from renderable

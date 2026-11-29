@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include "OgreException.h"
 #include "OgreHlms.h"
 #include "OgreLogManager.h"
+#include "OgreRenderSystem.h"
 #include "OgreStringConverter.h"
 
 #include <algorithm>
@@ -56,6 +57,13 @@ namespace Ogre
         /// the permutation, not to whoever asked for it.
         void runJob( HlmsAsyncJob *job, size_t tid )
         {
+            // (Jahshaka, stage 8) THE COMPILE REPORT's thread class: what this job's compiles are made under
+            struct ThreadClassScope
+            {
+                uint8 was;
+                ~ThreadClassScope() { RenderSystem::_jahSetThreadClass( was ); }
+            } threadClass = { RenderSystem::_jahThreadClass() };
+            RenderSystem::_jahSetThreadClass( static_cast<uint8>( 1u + job->mJahClass ) );
             try
             {
                 job->run( tid );

@@ -1669,6 +1669,86 @@ namespace Ogre
         static void            _jahNoteGraphicsPso( uint64 us );
         static void            _jahNoteComputePso( uint64 us );
 
+        /** (Jahshaka fork, SHADER-SYSTEM-1 stage 8) THE COMPILE REPORT's RAW FACTS: one entry per compile of the
+            process - a shading-language compile, an Hlms parse, a driver pipeline create (graphics, compute, the
+            host's ray and atom creates) - with what the driver said of it (VK_EXT_pipeline_creation_feedback where the
+            device has it). The facts only: the host classifies them (hit, miss, shared, deferred, failed, unknown).
+            ONE bounded store (kJahReportCap entries, reserved once: a write never allocates nor throws); the totals
+            past the cap stay exact, per kind and raw fact. Any thread writes, under one mutex. */
+        enum JahCompileKind : uint8
+        {
+            JahKindShader = 0u,    ///< glslang: source to SPIR-V (ms ours: no driver in it)
+            JahKindParse = 1u,     ///< an Hlms template parse of one stage of a recipe (ms ours)
+            JahKindGraphics = 2u,  ///< vkCreateGraphicsPipelines through the Hlms
+            JahKindCompute = 3u,   ///< vkCreateComputePipelines through HlmsCompute (a share: no create)
+            JahKindRay = 4u,       ///< the host's ray-tier compute create
+            JahKindAtom = 5u,      ///< the host's raw Atom graphics create
+            JahNumKinds = 6u
+        };
+        enum JahCreateResult : uint8
+        {
+            JahMade = 0u,      ///< the call ran and made it (a shader compiled, a pipeline created)
+            JahDeferred = 1u,  ///< a graphics create past its deadline: VK_PIPELINE_COMPILE_REQUIRED, or not asked
+            JahFailed = 2u,    ///< the call ran and failed (a VkResult error; a shader compile's throw)
+            JahShared = 3u,    ///< a compute create served by an equal pipeline made already (no create)
+            JahNumResults = 4u
+        };
+        enum JahFeedbackBits : uint8
+        {
+            JahFeedbackOn = 1u,     ///< the device has the extension and the create chained it
+            JahFeedbackValid = 2u,  ///< the driver set VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT
+            JahFeedbackHit = 4u     ///< ...and APPLICATION_PIPELINE_CACHE_HIT_BIT
+        };
+        /// The thread an entry was made on: the service's job class (HlmsAsyncCompiler::JahClass + 1), else these
+        enum JahThreadClass : uint8
+        {
+            JahThreadRender = 0u,     ///< no service job and no ray worker: the render thread (or a host's own)
+            JahThreadRayWorker = 5u,  ///< a ray-tier ahead build's worker (the host says so)
+            JahNumThreadClasses = 6u
+        };
+        static constexpr size_t kJahReportCap = 4096u;
+        static constexpr size_t kJahNameChars = 56u;
+        struct JahCompileEntry
+        {
+            char   name[kJahNameChars];  ///< truncated, NUL-ended
+            uint64 vsKey;      ///< a graphics create's programs: a hash of each one's microcode key (0 none)
+            uint64 psKey;
+            double startMs;    ///< when the call began, ms since the report's epoch (the library's load)
+            double driverMs;   ///< the driver's duration (feedback valid), else -1: unknown
+            double hostMs;     ///< our own bracket around the call
+            uint32 aheadId;    ///< a ray worker's build (the host's AheadId), else UINT32_MAX
+            uint8  kind;       ///< JahCompileKind
+            uint8  result;     ///< JahCreateResult
+            uint8  feedback;   ///< JahFeedbackBits
+            uint8  thread;     ///< JahThreadClass, or 1 + the service's JahClass
+            uint8  inFrame;    ///< made inside a frame's own build (the in-frame line's condition, Hlms)
+        };
+        struct JahCompileTotal
+        {
+            uint64 count;
+            uint64 driverUs;  ///< the entries with a driver duration
+            uint64 hostUs;
+        };
+        /// The report's entries so far (at most kJahReportCap) and the totals of EVERY note, the cap's overflow too:
+        /// totals[kind][result][feedback bits]
+        struct JahCompileReport
+        {
+            std::vector<JahCompileEntry> entries;
+            uint64 dropped;
+            JahCompileTotal totals[JahNumKinds][JahNumResults][8];
+        };
+        static void _jahNoteCompile( const JahCompileEntry &e );
+        static void getJahCompileReport( JahCompileReport &out );
+        /// ms since the report's epoch, for an entry's startMs
+        static double _jahReportMs();
+        /// A fresh entry: the name copied (truncated), the thread's class and in-frame state read, the rest zero
+        static JahCompileEntry _jahEntry( uint8 kind, const char *name, double startMs );
+        /// The thread's class while a service job runs on it (HlmsAsyncCompiler sets it), and a host's ray worker's
+        static void _jahSetThreadClass( uint8 threadClass );
+        static uint8 _jahThreadClass();
+        /// Set by the Hlms around a build the frame waits on (createShaderCacheEntry's in-frame condition)
+        static void _jahSetInFrame( bool inFrame );
+
         /// When serializing pipeline cache data to the file, we use a header that is filled with
         /// enough information to be able to validate the data, with the pipeline cache data following
         /// immediately afterwards. https://zeux.io/2019/07/17/serializing-pipeline-cache/#fn:1

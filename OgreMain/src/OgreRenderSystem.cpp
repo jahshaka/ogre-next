@@ -55,6 +55,9 @@ THE SOFTWARE.
 #include "Vao/OgreVertexArrayObject.h"
 
 #include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
 
 #if OGRE_NO_RENDERDOC_INTEGRATION == 0
 #    include "renderdoc/renderdoc_app.h"
@@ -1440,6 +1443,67 @@ namespace Ogre
         sJahComputePsos.fetch_add( 1u, std::memory_order_relaxed );
         sJahComputePsoUs.fetch_add( us, std::memory_order_relaxed );
     }
+    //---------------------------------------------------------------------
+    namespace
+    {
+        /// (Jahshaka, stage 8) THE COMPILE REPORT's store: reserved at the library's load, never grown (a note neither
+        /// allocates nor throws)
+        const std::chrono::steady_clock::time_point sJahReportEpoch = std::chrono::steady_clock::now();
+        std::mutex sJahReportMutex;
+        std::vector<RenderSystem::JahCompileEntry> sJahReport = [] {
+            std::vector<RenderSystem::JahCompileEntry> v;
+            v.reserve( RenderSystem::kJahReportCap );
+            return v;
+        }();
+        uint64 sJahReportDropped = 0u;
+        RenderSystem::JahCompileTotal sJahReportTotals[RenderSystem::JahNumKinds][RenderSystem::JahNumResults][8];
+        thread_local uint8 tlJahThreadClass = RenderSystem::JahThreadRender;
+        thread_local bool tlJahInFrame = false;
+    }  // namespace
+    double RenderSystem::_jahReportMs()
+    {
+        return std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - sJahReportEpoch )
+            .count();
+    }
+    RenderSystem::JahCompileEntry RenderSystem::_jahEntry( uint8 kind, const char *name, double startMs )
+    {
+        JahCompileEntry e;
+        memset( &e, 0, sizeof( e ) );
+        if( name )
+            strncpy( e.name, name, kJahNameChars - 1u );
+        e.startMs = startMs;
+        e.driverMs = -1.0;
+        e.aheadId = UINT32_MAX;
+        e.kind = kind;
+        e.thread = tlJahThreadClass;
+        e.inFrame = tlJahInFrame ? 1u : 0u;
+        return e;
+    }
+    void RenderSystem::_jahNoteCompile( const JahCompileEntry &e )
+    {
+        if( e.kind >= JahNumKinds || e.result >= JahNumResults )
+            return;
+        std::lock_guard<std::mutex> lock( sJahReportMutex );
+        JahCompileTotal &t = sJahReportTotals[e.kind][e.result][e.feedback & 7u];
+        ++t.count;
+        if( e.driverMs >= 0.0 )
+            t.driverUs += static_cast<uint64>( e.driverMs * 1000.0 );
+        t.hostUs += static_cast<uint64>( e.hostMs * 1000.0 );
+        if( sJahReport.size() < kJahReportCap )
+            sJahReport.push_back( e );
+        else
+            ++sJahReportDropped;
+    }
+    void RenderSystem::getJahCompileReport( JahCompileReport &out )
+    {
+        std::lock_guard<std::mutex> lock( sJahReportMutex );
+        out.entries = sJahReport;
+        out.dropped = sJahReportDropped;
+        memcpy( out.totals, sJahReportTotals, sizeof( sJahReportTotals ) );
+    }
+    void RenderSystem::_jahSetThreadClass( uint8 threadClass ) { tlJahThreadClass = threadClass; }
+    uint8 RenderSystem::_jahThreadClass() { return tlJahThreadClass; }
+    void RenderSystem::_jahSetInFrame( bool inFrame ) { tlJahInFrame = inFrame; }
     //---------------------------------------------------------------------
     void RenderSystem::_notifyIncompletePsoRequests( uint32 count )
     {
