@@ -11,7 +11,7 @@
 // the engine creates once: the PBS pixel shader's environment lobe (BRDF_EnvMap, through
 // DeclJahSpecularAlbedo in 200.BRDFs_piece_ps.any, at the slot its listener names) and the Photon
 // jobs (their own slot of the same buffer); the ray jobs read the same floats from their hit table
-// (jah_rq_hit_direct.glsl). It lives in the fork's Pbs media beside JahDiffuseAlbedo (PHOTON-3
+// (jah_rq_hit_direct.glsl). It lives in the fork's Pbs media beside JahBrdf (PHOTON-3
 // stage 1) because BRDF_EnvMap reads it in every HlmsPbs. Plain GLSL between this piece's header and
 // its end (the ray jobs' build unwraps it: irisgl engine/CMakeLists.txt, jah_spec_albedo.glsl), and
 // no directive mark in any comment.
