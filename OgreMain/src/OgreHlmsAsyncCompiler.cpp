@@ -161,6 +161,7 @@ namespace Ogre
     //-----------------------------------------------------------------------------------
     void HlmsAsyncCompiler::finish( HlmsAsyncJob *job, const bool publishIt )
     {
+        const uint8 cls = job->mJahClass;  // (Jahshaka, 7.E) read before the job is deleted
         try
         {
             if( publishIt )
@@ -176,6 +177,7 @@ namespace Ogre
         }
         OGRE_DELETE job;
         // (Jahshaka) resolved BEFORE it leaves the outstanding count: a reader of both never sees it in neither
+        mJahResolved[cls].fetch_add( 1u, std::memory_order_relaxed );
         mJahNumResolved.fetch_add( 1u, std::memory_order_relaxed );
         mNumOutstanding.fetch_sub( 1u, std::memory_order_relaxed );
     }
@@ -239,8 +241,11 @@ namespace Ogre
                          "HlmsAsyncCompiler::submit" );
         }
         mNumOutstanding.fetch_add( 1u, std::memory_order_relaxed );
-        if( job->mOwner && job->mOwner->getType() != HLMS_COMPUTE )
+        const bool graphics = job->mOwner && job->mOwner->getType() != HLMS_COMPUTE;
+        if( graphics )
             mJahSubmittedGraphics.fetch_add( 1u, std::memory_order_relaxed );
+        job->mJahClass = _jahClassOf( mJahAheadClass, graphics );
+        mJahRequests[job->mJahClass].fetch_add( 1u, std::memory_order_relaxed );
         {
             std::lock_guard<std::mutex> lock( mMutex );
             std::deque<HlmsAsyncJob *> &q = mJahAheadClass ? mJahAheadQueue : mQueue;
@@ -271,6 +276,14 @@ namespace Ogre
         return 0;
     }
     //-----------------------------------------------------------------------------------
+    void HlmsAsyncCompiler::jahMoveToFrame( HlmsAsyncJob *job )
+    {
+        if( job->mJahClass != JahAhead )
+            return;
+        job->mJahClass = _jahClassOf( false, job->mOwner && job->mOwner->getType() != HLMS_COMPUTE );
+        mJahRequests[job->mJahClass].fetch_add( 1u, std::memory_order_relaxed );
+    }
+    //-----------------------------------------------------------------------------------
     void HlmsAsyncCompiler::_jahPromote( const Hlms *owner, const uint32 finalHash )
     {
         if( !owner || owner->getType() == HLMS_COMPUTE ||
@@ -285,6 +298,7 @@ namespace Ogre
                 if( ( *it )->mOwner == owner &&
                     static_cast<const HlmsCache *>( ( *it )->mKey )->hash == finalHash )
                 {
+                    jahMoveToFrame( *it );
                     mQueue.push_back( *it );
                     mJahAheadQueue.erase( it );
                     mJahAheadQueued.store( static_cast<uint32>( mJahAheadQueue.size() ),
@@ -324,6 +338,7 @@ namespace Ogre
         // (Jahshaka) in either class's queue: a waited ahead job moves to the front of the frame's own queue
         if( HlmsAsyncJob *job = jahTakeQueued( key ) )
         {
+            jahMoveToFrame( job );  // (Jahshaka, 7.E) a waited ahead job is the frame's request now (decided by its tag)
             {
                 if( mThreads.empty() )
                 {

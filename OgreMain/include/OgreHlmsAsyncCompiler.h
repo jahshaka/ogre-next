@@ -73,8 +73,15 @@ namespace Ogre
         /// What the job builds, for the log (the Hlms, the hash, the datablock / the compute
         /// job's name). Set on the main thread when the job is made.
         String mWhat;
+        /// (Jahshaka, SHADER-SYSTEM-1 7.E) The class the job is counted in (HlmsAsyncCompiler::JahClass): set by
+        /// submit, re-tagged FRAME when an ahead job moves to the frame's own queue; finish counts its resolve by it.
+        uint8 mJahClass;
 
-        HlmsAsyncJob( Hlms *owner, const void *key ) : mOwner( owner ), mKey( key ), mFailed( false )
+        HlmsAsyncJob( Hlms *owner, const void *key ) :
+            mOwner( owner ),
+            mKey( key ),
+            mFailed( false ),
+            mJahClass( 0u )
         {
         }
         virtual ~HlmsAsyncJob();
@@ -109,6 +116,24 @@ namespace Ogre
         /// job itself (waitFor).
         static constexpr uint32 kMaxThreads = 8u;
 
+        /** (Jahshaka, SHADER-SYSTEM-1 7.E) THE CLASSES A JOB IS COUNTED IN: a request is an ENTRY into a class - a
+            submit, or an ahead job's move to the frame's own queue (_jahPromote, or waitFor taking it queued) - and a
+            resolve is counted by the class the job is in when finish() publishes or discards it. So requests of the
+            three classes minus the moves = the submits, and the three resolves = getJahNumResolved().
+        */
+        enum JahClass : uint8
+        {
+            JahFrameGraphics = 0u,  ///< a frame's own request of a graphics Hlms
+            JahFrameCompute = 1u,   ///< a frame's own request of HlmsCompute (a null owner counts here)
+            JahAhead = 2u,          ///< submitted while the ahead class is on (_jahSetAheadClass)
+            JahNumClasses = 3u
+        };
+        /// (Jahshaka) The class a job enters at submit: the one place it is decided.
+        static uint8 _jahClassOf( bool aheadOn, bool graphicsOwner )
+        {
+            return aheadOn ? uint8( JahAhead ) : graphicsOwner ? uint8( JahFrameGraphics ) : uint8( JahFrameCompute );
+        }
+
     protected:
         std::mutex              mMutex;
         std::condition_variable mWorkCv;  ///< service threads wait for work
@@ -138,8 +163,13 @@ namespace Ogre
         std::atomic<uint64> mJahPromoted{ 0u };       ///< (Jahshaka) ahead jobs a real request promoted
         std::atomic<uint64> mJahSubmittedGraphics{ 0u };  ///< (Jahshaka) jobs submitted for a graphics Hlms
         std::atomic<uint64> mJahAheadOverOwn{ 0u };   ///< (Jahshaka) ahead jobs taken with the own queue non-empty
+        std::atomic<uint64> mJahRequests[JahNumClasses] = {};  ///< (Jahshaka, 7.E) entries into each class
+        std::atomic<uint64> mJahResolved[JahNumClasses] = {};  ///< (Jahshaka, 7.E) resolves by the class at finish
         /// (Jahshaka) Under mMutex: the queued job with this key taken out of either class's queue, or null.
         HlmsAsyncJob *jahTakeQueued( const void *key );
+        /// (Jahshaka, 7.E) Under mMutex: an AHEAD job moving to the frame's own queue is re-tagged FRAME and counted
+        /// as that class's request (its ahead request stays counted); a frame job is left as it is.
+        void jahMoveToFrame( HlmsAsyncJob *job );
 
         void threadMain( uint32 threadIdx );
         void stopThreads();
@@ -253,6 +283,10 @@ namespace Ogre
         /// completed + outstanding counts a run-but-unpublished job twice. Submitted = resolved +
         /// outstanding, exactly (the engine's "n of m": SHADER-SYSTEM-1 stage 7).
         uint64 getJahNumResolved() const { return mJahNumResolved.load( std::memory_order_relaxed ); }
+        /// (Jahshaka, 7.E) Requests (entries) into the class `cls` (JahClass), ever; any thread.
+        uint64 getJahRequests( uint8 cls ) const { return mJahRequests[cls].load( std::memory_order_relaxed ); }
+        /// (Jahshaka, 7.E) Jobs resolved in the class `cls` (JahClass), ever; any thread.
+        uint64 getJahResolved( uint8 cls ) const { return mJahResolved[cls].load( std::memory_order_relaxed ); }
 
         /// True on a service thread only. A job the main thread runs itself (waitFor) is a
         /// compile the main thread waited for, and says so by answering false.
