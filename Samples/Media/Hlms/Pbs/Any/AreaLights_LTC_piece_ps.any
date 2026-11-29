@@ -178,9 +178,19 @@ INLINE void ClipQuadToHorizon( inout float3 L[5], out int n )
 		L[4] = L[0];
 }
 
-INLINE midf LTC_Evaluate( midf3 N, midf3 V, float3 P, float3x3 Minv,
-						  @property( syntax == metal )constant@end  float4 points[4],
-						  bool twoSided )
+// Jahshaka (MATERIAL-ENERGY-1 stage 3b, P8 (a)): THE FORM-FACTOR VECTOR OUT. LTC_EvaluateVec is upstream's
+// LTC_Evaluate with the sum of the edges' vectors returned in F (in the ( T1, T2, N ) frame: F.z over the length of
+// F is the cosine of the direction the polygon's irradiance arrives from) - the clipped path sums the same edge
+// vectors whose z it summed before, so the form factor is the same arithmetic. The coupled diffuse reads its
+// lobe at that cosine; LTC_Evaluate below keeps its signature for its other callers.
+@property( syntax == metal )
+INLINE midf LTC_EvaluateVec( midf3 N, midf3 V, float3 P, float3x3 Minv, constant float4 points[4], bool twoSided,
+							 thread float3 &F )
+@end
+@property( syntax != metal )
+INLINE midf LTC_EvaluateVec( midf3 N, midf3 V, float3 P, float3x3 Minv, float4 points[4], bool twoSided,
+							 out float3 F )
+@end
 {
 	// construct orthonormal basis around N
 	midf3 T1, T2;
@@ -221,6 +231,7 @@ INLINE midf LTC_Evaluate( midf3 N, midf3 V, float3 P, float3x3 Minv,
 		vsum += IntegrateEdgeVec(L[2], L[3]);
 		vsum += IntegrateEdgeVec(L[3], L[0]);
 
+		F = vsum;
 		float len = length(vsum);
 		float z = vsum.z/len;
 
@@ -240,6 +251,7 @@ INLINE midf LTC_Evaluate( midf3 N, midf3 V, float3 P, float3x3 Minv,
 		int n;
 		ClipQuadToHorizon( L, n );
 
+		F = float3( 0.0, 0.0, 0.0 );
 		if( n == 0 )
 			return _h( 0 );
 		// project onto sphere
@@ -250,18 +262,27 @@ INLINE midf LTC_Evaluate( midf3 N, midf3 V, float3 P, float3x3 Minv,
 		L[4] = normalize( L[4] );
 
 		// integrate
-		sum += IntegrateEdge( L[0], L[1] );
-		sum += IntegrateEdge( L[1], L[2] );
-		sum += IntegrateEdge( L[2], L[3] );
+		F += IntegrateEdgeVec( L[0], L[1] );
+		F += IntegrateEdgeVec( L[1], L[2] );
+		F += IntegrateEdgeVec( L[2], L[3] );
 		if( n >= 4 )
-			sum += IntegrateEdge( L[3], L[4] );
+			F += IntegrateEdgeVec( L[3], L[4] );
 		if( n == 5 )
-			sum += IntegrateEdge( L[4], L[0] );
+			F += IntegrateEdgeVec( L[4], L[0] );
+		sum = F.z;
 
 		sum = twoSided ? abs(sum) : max( 0.0f, sum );
 	@end
 
 	return midf( sum );
+}
+
+INLINE midf LTC_Evaluate( midf3 N, midf3 V, float3 P, float3x3 Minv,
+						  @property( syntax == metal )constant@end  float4 points[4],
+						  bool twoSided )
+{
+	float3 F;
+	return LTC_EvaluateVec( N, V, P, Minv, points, twoSided, F );
 }
 @end
 @end
@@ -315,9 +336,20 @@ for( int i=0; i<floatBitsToInt( light2Buf.numAreaLtcLights ); ++i )
 			ltcSpecular.xyz *= pixelData.F0.xyz * ltc1.x + (_h( 1.0 ) - pixelData.F0.xyz) * ltc1.y;
 		@end
 
-		midf ltcDiffuse = LTC_Evaluate( pixelData.normal.xyz, pixelData.viewDir.xyz, inPs.pos.xyz,
-										buildFloat3x3( float3( 1, 0, 0 ), float3( 0, 1, 0 ), float3( 0, 0, 1 ) ),
-										light2Buf.areaLtcLights[i].points, doubleSidedLtc );
+		float3 jahFormFactor;
+		midf ltcDiffuse = LTC_EvaluateVec( pixelData.normal.xyz, pixelData.viewDir.xyz, inPs.pos.xyz,
+										   buildFloat3x3( float3( 1, 0, 0 ), float3( 0, 1, 0 ), float3( 0, 0, 1 ) ),
+										   light2Buf.areaLtcLights[i].points, doubleSidedLtc, jahFormFactor );
+		// Jahshaka (MATERIAL-ENERGY-1 stage 3b, P8 (a)): THE COUPLED DIFFUSE LOBE (JahBrdf's jahCoupledDiffuse), its
+		// light term at THE FORM-FACTOR VECTOR'S cosine - the direction the polygon's irradiance arrives from, which
+		// stays above the horizon for a light the horizon clips (the light's centre read -43 % of its irradiance for a
+		// 60-degree light at mu 0.1, the vector -3.2 %; at grazing on a smooth dielectric no single direction meets 1 %:
+		// the residual the trap file states). Upstream's Lambert before.
+		const midf3 jahLtcDiffuseLobe = midf3_c( jahCoupledDiffuse(
+			float3( 1.0, 1.0, 1.0 ) - jahSpecularEs( abs( jahFormFactor.z ) / max( length( jahFormFactor ), 1e-12 ),
+												   float( @insertpiece( jahLobePerceptualRoughness ) ),
+												   float3( pixelData.F0 ), float3( pixelData.specular.xyz ) ),
+			pixelData.jahOneMinusEsV, pixelData.jahOneMinusEsBar ) );
 
 		@property( obb_restraint_ltc )
 			ltcDiffuse	*= obbRestraintFade;
@@ -337,7 +369,7 @@ for( int i=0; i<floatBitsToInt( light2Buf.numAreaLtcLights ); ++i )
 		// is unshadowed as upstream draws it (Ogre-Next has no area shadow maps).
 		@insertpiece( custom_ps_areaLtcVisibility )
 
-		finalColour += midf3_c( light2Buf.areaLtcLights[i].diffuse.xyz ) * ltcDiffuse * pixelData.diffuse.xyz;
+		finalColour += midf3_c( light2Buf.areaLtcLights[i].diffuse.xyz ) * ltcDiffuse * jahLtcDiffuseLobe * pixelData.diffuse.xyz;
 		finalColour += midf3_c( light2Buf.areaLtcLights[i].specular.xyz ) * ltcSpecular * pixelData.specular.xyz;
 	}
 }

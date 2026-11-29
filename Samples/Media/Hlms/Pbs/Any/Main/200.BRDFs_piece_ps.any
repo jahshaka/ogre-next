@@ -222,11 +222,14 @@ INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf specNorm, midf3 l
 	//We should divide Rs by PI, but it was done inside G for performance
 	midf3 Rs = ( fresnelS * ( RG * specNorm ) ) * pixelData.specular.xyz;
 
-	//Diffuse BRDF (*Normalized* Disney, see course_notes_moving_frostbite_to_pbr.pdf
-	//"Moving Frostbite to Physically Based Rendering" Sebastien Lagarde & Charles de Rousiers)
-	//lightScatter * viewScatter * energyFactor: jahDisneyDiffuse (JahBrdf).
-	midf diffuseLobe	= _h( jahDisneyDiffuse( float( NdotL ), float( pixelData.NdotV ), float( VdotH ),
-											float( pixelData.perceptualRoughness ) ) );
+	// Jahshaka (MATERIAL-ENERGY-1 stage 3b): THE COUPLED DIFFUSE LOBE, JahBrdf's jahCoupledDiffuse (the owner's
+	// Form B) - ( 1 - Es( NdotL ) ) ( 1 - Es( NdotV ) ) / ( 1 - Es-bar ) per channel, the energy the specular lobe does
+	// not reflect, at THE LOBE'S roughness (jahLobePerceptualRoughness, the environment's too); the view's two terms are
+	// the pixel's, taken once (DefaultBodyPS, after custom_ps_preLights). Es( NdotL ) is one table read a light.
+	midf3 diffuseLobe	= midf3_c( jahCoupledDiffuse(
+		float3( 1.0, 1.0, 1.0 ) - jahSpecularEs( float( NdotL ), float( @insertpiece( jahLobePerceptualRoughness ) ),
+											   float3( pixelData.F0 ), float3( pixelData.specular.xyz ) ),
+		pixelData.jahOneMinusEsV, pixelData.jahOneMinusEsBar ) );
 
 	@property( fresnel_has_diffuse )
 		@property( fresnel_separate_diffuse )
@@ -341,16 +344,13 @@ midf3 BRDF_IR( midf3 lightDir, midf3 lightDiffuse, PixelData pixelData )
 		midf fresnelD = _h( 1.0f );
 	@end
 
-        // THE LOBE'S EXACT ALBEDO FOR THE ENVIRONMENT (Jahshaka, PHOTON-WRITER-1):
-        // jahDiffuseAlbedo is the normalised Disney diffuse integrated over a uniform
-        // incoming hemisphere, a function of the view angle and the roughness - the
-        // same function the DFG table's third channel holds (envBRDF.z), carried as a
-        // fit because the table is bound only with an area light. It replaces
-        // envBRDF.z times the constant energy factor, which counted the factor TWICE
-        // wherever the table was bound (0.688 x 0.662 at r = 1, normal view) and used
-        // the constant alone everywhere else.
+        // THE DIFFUSE LOBE'S ALBEDO FOR THE ENVIRONMENT (Jahshaka, MATERIAL-ENERGY-1 stage 3b): the coupled
+        // lobe (JahBrdf's jahCoupledDiffuse) integrated over a uniform incoming hemisphere is EXACTLY
+        // 1 - Es( NdotV ) per channel - the table's hemispherical rows are the moment of its own read - so the
+        // environment's diffuse and specular ( Rs below: kS ( F0 A + B ) = Es ) sum to rho_d + ( 1 - rho_d ) Es:
+        // the white furnace. The pixel's view term, taken once at the lobe's roughness.
         midf3 Rd = pixelData.envColourD * pixelData.diffuse.xyz * _h( 3.141592654 ) * fresnelD *
-                   _h( jahDiffuseAlbedo( float( pixelData.NdotV ), float( pixelData.perceptualRoughness ) ) );
+                   midf3_c( pixelData.jahOneMinusEsV );
         // THE SPECULAR LOBE'S ALBEDO FOR THE ENVIRONMENT (Jahshaka, PHOTON-3 stage 1): the split
         // sum, Rs = envColourS kS ( F0 A( NdotV, r ) + B( NdotV, r ) ) - the prefiltered radiance
         // times the lobe's directional albedo, exact for a uniform environment. A and B are the

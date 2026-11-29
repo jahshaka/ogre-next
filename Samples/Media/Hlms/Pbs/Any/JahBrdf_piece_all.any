@@ -41,6 +41,22 @@ float jahDisneyDiffuse( float NdotL, float NdotV, float VdotH, float perceptualR
 	return lightScatter * viewScatter * energyFactor;
 }
 
+// THE COUPLED DIFFUSE LOBE (MATERIAL-ENERGY-1, the owner's Form B, 2026-11-23): the energy the specular lobe does
+// not reflect is what the diffuse scatters, per channel, relative to kD (the diffuse colour over pi) as
+//     g( mu_l, mu_v ) = ( 1 - Es( mu_l ) ) ( 1 - Es( mu_v ) ) / ( 1 - Es-bar ),
+// Es the specular lobe's directional albedo at each cosine and Es-bar its hemispherical mean (JahSpecularAlbedo's
+// jahSpecularEs / jahSpecularEsBar, at the lobe's roughness). Its cosine-weighted integral over the light's
+// hemisphere is ( 1 - Es( mu_v ) ) ( 1 - M ) / ( 1 - Es-bar ), M = 2 int Es mu dmu, and the table's hemispherical
+// rows ARE M (the exact moment of its bilinear read), so the lobe's total albedo is rho_d + ( 1 - rho_d ) Es at
+// every angle, roughness, F0 and kS: the white furnace holds (Studio's engine.lobe_energy). Symmetric in light and
+// view; kS 0 gives Lambert exactly. ONE formula for every light: the punctual and sphere lights, the area lights at
+// the form-factor vector's cosine, and the environment, whose integral it makes 1 - Es( mu_v ). The floor guards
+// only the division: 1 - Es-bar is 4.2e-5 at its smallest (a white mirror), in float.
+vec3 jahCoupledDiffuse( vec3 oneMinusEsL, vec3 oneMinusEsV, vec3 oneMinusEsBar )
+{
+	return oneMinusEsL * oneMinusEsV / max( oneMinusEsBar, vec3( 1e-6 ) );
+}
+
 // A POINT OR SPOT LIGHT'S DISTANCE ATTENUATION (IMAGE-1): the inverse square
 // law with a smooth window to zero at the light's range, Karis 2013 ("Real
 // Shading in Unreal Engine 4", SIGGRAPH course notes, eq. 9) with the source

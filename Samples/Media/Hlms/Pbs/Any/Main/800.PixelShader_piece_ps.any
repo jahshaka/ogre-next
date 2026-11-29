@@ -91,6 +91,10 @@
 			@property( needs_view_dir )
 				midf3	viewDir;
 				midf	NdotV;
+				// Jahshaka (MATERIAL-ENERGY-1 stage 3b): the coupled diffuse lobe's view terms, 1 - Es( NdotV ) and
+				// 1 - Es-bar per channel - in float: 1 - Es-bar reaches 4.2e-5, below a half float's normal range
+				float3	jahOneMinusEsV;
+				float3	jahOneMinusEsBar;
 			@end
 
 			@property( needs_refl_dir )
@@ -1067,6 +1071,21 @@
 			@insertpiece( LightingHeader )
 
 			@insertpiece( custom_ps_preLights )
+
+			@property( needs_view_dir )
+				// Jahshaka (MATERIAL-ENERGY-1 stage 3b): THE COUPLED DIFFUSE LOBE'S VIEW TERMS, ONCE A PIXEL - per eye (NdotV
+				// is the eye's) and after every host's word on the view and the material (custom_ps_preLights: Atom's
+				// decode reverses the ray): 1 - Es( NdotV ) and 1 - Es-bar at the lobe's roughness, F0 and kS per channel
+				// (JahSpecularAlbedo's jahSpecularEs / jahSpecularEsBar). Every light's BRDF_Sphere and the environment's
+				// BRDF_EnvMap read them (JahBrdf's jahCoupledDiffuse).
+				{
+					const float jahLobeR = float( @insertpiece( jahLobePerceptualRoughness ) );
+					pixelData.jahOneMinusEsV = float3( 1.0, 1.0, 1.0 ) -
+						jahSpecularEs( float( pixelData.NdotV ), jahLobeR, float3( pixelData.F0 ), float3( pixelData.specular.xyz ) );
+					pixelData.jahOneMinusEsBar = float3( 1.0, 1.0, 1.0 ) -
+						jahSpecularEsBar( jahLobeR, float3( pixelData.F0 ), float3( pixelData.specular.xyz ) );
+				}
+			@end
 
 			@property( !custom_disable_directional_lights )
 				@insertpiece( DoDirectionalLights )
