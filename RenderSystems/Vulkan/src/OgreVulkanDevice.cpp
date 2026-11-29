@@ -62,7 +62,6 @@ THE SOFTWARE.
 
 namespace Ogre
 {
-    bool VulkanDevice::msRayQueryAllowed = true;  // see the declaration
     bool VulkanDevice::msDiagnosticCheckpointsAllowed = false;  // see the declaration
     bool VulkanDevice::msDeviceFaultAllowed = false;            // see the declaration
     PFN_vkDebugUtilsMessengerCallbackEXT VulkanInstance::msJahAddressBindingCallback = nullptr;  // see the declaration
@@ -858,7 +857,6 @@ namespace Ogre
         const bool bWantBufferDeviceAddress =
             hasExt( VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME );
         const bool bWantRayQuery =
-            msRayQueryAllowed &&
             hasExt( VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME ) &&
             hasExt( VK_KHR_RAY_QUERY_EXTENSION_NAME ) &&
             hasExt( VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME ) &&
@@ -1370,10 +1368,9 @@ namespace Ogre
             // Each arm pushes the MACRO, which is a string literal with static
             // storage - never extensionName.c_str(), which dies with this loop
             // iteration while the list keeps the pointer.
-            else if( msRayQueryAllowed &&
-                     extensionName == VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME )
+            else if( extensionName == VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME )
                 outExtensions.push_back( VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME );
-            else if( msRayQueryAllowed && extensionName == VK_KHR_RAY_QUERY_EXTENSION_NAME )
+            else if( extensionName == VK_KHR_RAY_QUERY_EXTENSION_NAME )
                 outExtensions.push_back( VK_KHR_RAY_QUERY_EXTENSION_NAME );
             // Jahshaka (THE GPU CHECKPOINTS): requested only when the host asks
             // (msDiagnosticCheckpointsAllowed) and the driver advertises it.
@@ -1389,21 +1386,18 @@ namespace Ogre
             else if( msDeviceFaultAllowed && VulkanInstance::hasExtension( VK_EXT_DEBUG_UTILS_EXTENSION_NAME ) &&
                      extensionName == VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME )
                 outExtensions.push_back( VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME );
-            else if( msRayQueryAllowed &&
-                     extensionName == VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME )
+            else if( extensionName == VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME )
                 outExtensions.push_back( VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME );
             // Jahshaka: buffer device addresses are NOT part of the ray set - see
             // RayQueryVkFeatures::bufferDeviceAddress. Requested whenever the driver
             // advertises them, rays or no rays.
             else if( extensionName == VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME )
                 outExtensions.push_back( VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME );
-            else if( msRayQueryAllowed &&
-                     extensionName == VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME )
+            else if( extensionName == VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME )
                 outExtensions.push_back( VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME );
-            else if( msRayQueryAllowed && extensionName == VK_KHR_SPIRV_1_4_EXTENSION_NAME )
+            else if( extensionName == VK_KHR_SPIRV_1_4_EXTENSION_NAME )
                 outExtensions.push_back( VK_KHR_SPIRV_1_4_EXTENSION_NAME );
-            else if( msRayQueryAllowed &&
-                     extensionName == VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME )
+            else if( extensionName == VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME )
                 outExtensions.push_back( VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME );
             // Jahshaka (ATOM S3-DRAW, N-1): vkCmdDrawIndexedIndirectCountKHR, so the
             // visibility buffer's id pass draws exactly the cull's survivors with the

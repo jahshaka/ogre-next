@@ -330,25 +330,11 @@ namespace Ogre
         void createDevice( const FastArray<VkExtensionProperties> &availableExtensions,
                            uint32 maxComputeQueues, uint32 maxTransferQueues );
 
-        /// Jahshaka: THE NO-RAYS SWITCH, honoured at the DEVICE. false = nothing the
-        /// ray-query work adds happens at all: not one ray extension is requested and
-        /// not one ray feature bit is set, so the process runs on EXACTLY the device
-        /// it would have had without that work - a real fallback picture, not a
-        /// cosmetic one. It is also the escape hatch for a driver that cannot build a
-        /// ray-tracing device in a particular process (MEASURED on NVIDIA 595.84:
-        /// vkCreateDevice returns VK_ERROR_INITIALIZATION_FAILED with these features
-        /// enabled under AddressSanitizer, on the very GPU where the same call
-        /// succeeds without it). A process-wide static like Mesh::
-        /// msOptimizeForShadowMapping, because the device can be built before any
-        /// render system exists: the application sets it before it loads the render
-        /// system. Default true.
-        static bool msRayQueryAllowed;
-
         /// Jahshaka (THE GPU CHECKPOINTS, PHOTON-7 stage 5): true = createDevice() requests
         /// VK_NV_device_diagnostic_checkpoints when the driver advertises it, so a host can mark the
         /// command stream (vkCmdSetCheckpointNV) and, after a device loss, read the last mark each queue's
         /// pipeline reached (vkGetQueueCheckpointDataNV): the dispatch that hung, named in ONE run. A
-        /// process-wide static like msRayQueryAllowed (set before the render system loads). Default
+        /// process-wide static like Mesh::msOptimizeForShadowMapping (set before the render system loads). Default
         /// false: the device is the one every process gets (the marks cost a command each).
         static bool msDiagnosticCheckpointsAllowed;
 
