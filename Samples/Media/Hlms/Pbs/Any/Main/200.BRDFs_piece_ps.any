@@ -71,7 +71,7 @@ INLINE midf3 BRDF( midf3 lightDir, midf3 lightDiffuse, midf3 lightSpecular, Pixe
                     pixelData.diffuse.xyz * lightDiffuse * fresnelD);
 }
 // Jahshaka: the light loops call BRDF_Sphere (BRDF_Default's sphere light); this BRDF takes the light as a point.
-INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf specNorm, midf3 lightDiffuse, midf3 lightSpecular,
+INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 lightDiffuse, midf3 lightSpecular,
 						  PixelData pixelData PASSBUF_ARG_DECL )
 {
 	return BRDF( lightDir, lightDiffuse, lightSpecular, pixelData PASSBUF_ARG );
@@ -148,7 +148,7 @@ INLINE midf3 BRDF( midf3 lightDir, midf3 lightDiffuse, midf3 lightSpecular, Pixe
 					pixelData.diffuse.xyz * lightDiffuse * fresnelD);
 }
 // Jahshaka: the light loops call BRDF_Sphere (BRDF_Default's sphere light); this BRDF takes the light as a point.
-INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf specNorm, midf3 lightDiffuse, midf3 lightSpecular,
+INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 lightDiffuse, midf3 lightSpecular,
 						  PixelData pixelData PASSBUF_ARG_DECL )
 {
 	return BRDF( lightDir, lightDiffuse, lightSpecular, pixelData PASSBUF_ARG );
@@ -165,10 +165,10 @@ INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf specNorm, midf3 l
 @insertpiece( JahBrdf )
 //Default BRDF
 // Jahshaka (PHOTON-7 stage 11): A LIGHT HAS A SIZE. The specular lobe is widened to `specAlpha` (the GGX alpha that
-// carries the light's angular size) and scaled by `specNorm` so its energy is the point lobe's - JahBrdf's
-// jahSphereLightWiden, the one function the ray hits take too; the diffuse lobe keeps the surface's own roughness.
-// BRDF() below is the point form (specAlpha = the surface's alpha, specNorm = 1: the same arithmetic as before).
-INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf specNorm, midf3 lightDiffuse, midf3 lightSpecular,
+// carries the light's angular size) and scaled by `specNorm`, per channel, so its reflected flux is the point lobe's -
+// JahSpecularAlbedo's jahSphereLightWiden, the one function the ray hits take too; the diffuse lobe keeps the surface's
+// own roughness. BRDF() below is the point form (specAlpha = the surface's alpha, specNorm = 1).
+INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 lightDiffuse, midf3 lightSpecular,
 						  PixelData pixelData PASSBUF_ARG_DECL )
 {
 	midf3 halfWay = normalize( lightDir + pixelData.viewDir );
@@ -220,7 +220,7 @@ INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf specNorm, midf3 l
     float_fresnel fresnelS = @insertpiece( getSpecularFresnel );
 
 	//We should divide Rs by PI, but it was done inside G for performance
-	midf3 Rs = ( fresnelS * ( RG * specNorm ) ) * pixelData.specular.xyz;
+	midf3 Rs = ( fresnelS * RG ) * specNorm * pixelData.specular.xyz;
 
 	// Jahshaka (MATERIAL-ENERGY-1 stage 3b): THE COUPLED DIFFUSE LOBE, JahBrdf's jahCoupledDiffuse (the owner's
 	// Form B) - ( 1 - Es( NdotL ) ) ( 1 - Es( NdotV ) ) / ( 1 - Es-bar ) per channel, the energy the specular lobe does
@@ -276,7 +276,8 @@ INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf specNorm, midf3 l
 // The point form: a light of no size.
 INLINE midf3 BRDF( midf3 lightDir, midf3 lightDiffuse, midf3 lightSpecular, PixelData pixelData PASSBUF_ARG_DECL )
 {
-	return BRDF_Sphere( lightDir, pixelData.roughness, _h( 1.0 ), lightDiffuse, lightSpecular, pixelData PASSBUF_ARG );
+	return BRDF_Sphere( lightDir, pixelData.roughness, midf3_c( _h( 1.0 ), _h( 1.0 ), _h( 1.0 ) ), lightDiffuse,
+						lightSpecular, pixelData PASSBUF_ARG );
 }
 @end
 @end

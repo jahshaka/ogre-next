@@ -163,11 +163,12 @@
 
 			//Point light (Jahshaka, PHOTON-7 stage 11: a sphere of its source radius - its glint widened, its energy the point's)
 			float jahSpecAlphaFp;
-			const float jahSpecNormFp = jahSphereLightWiden( float( pixelData.roughness ), attenuation.y, fDistance,
-																   saturate( dot( float3( pixelData.normal ), lightDir ) ), jahSpecAlphaFp );
+			const float3 jahSpecNormFp = jahSphereLightWiden( float( pixelData.roughness ), attenuation.y, fDistance,
+																   saturate( dot( float3( pixelData.normal ), lightDir ) ),
+																   float3( pixelData.F0 ), 1.0, jahSpecAlphaFp );
 			midf3 tmpColour =
 				BRDF_Sphere( midf3_c( lightDir ), midf_c( jahSpecAlphaFp ),
-							 midf_c( jahSpecNormFp ),
+							 midf3_c( jahSpecNormFp ),
 							 midf3_c( lightDiffuse.xyz ), lightSpecular, pixelData PASSBUF_ARG );
 			finalColour += tmpColour * atten;
 		}
@@ -230,11 +231,12 @@
 			if( spotCosAngle >= spotParams.y )
 			{
 				float jahSpecAlphaFp;   // (Jahshaka: the spot is a sphere of its source radius too)
-				const float jahSpecNormFp = jahSphereLightWiden( float( pixelData.roughness ), attenuation.y, fDistance,
-																	   saturate( dot( float3( pixelData.normal ), lightDir ) ), jahSpecAlphaFp );
+				const float3 jahSpecNormFp = jahSphereLightWiden( float( pixelData.roughness ), attenuation.y, fDistance,
+																	   saturate( dot( float3( pixelData.normal ), lightDir ) ),
+																   float3( pixelData.F0 ), 1.0, jahSpecAlphaFp );
 				midf3 tmpColour =
 					BRDF_Sphere( midf3_c( lightDir ), midf_c( jahSpecAlphaFp ),
-								 midf_c( jahSpecNormFp ),
+								 midf3_c( jahSpecNormFp ),
 								 midf3_c( lightDiffuse.xyz ), lightSpecular, pixelData PASSBUF_ARG );
 				finalColour += tmpColour * atten;
 			}
