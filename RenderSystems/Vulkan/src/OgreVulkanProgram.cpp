@@ -755,21 +755,30 @@ namespace Ogre
     {
         // (Jahshaka) THE COMPILE's COST (RenderSystem::getJahCompileCosts): the outer call, its reflection pass
         // (the inner call) included, on every exit - an error's throw too.
+        // (SHADER-SYSTEM-1 stage 8) and its entry in the compile report, made or failed.
         struct JahCompileTimer
         {
             bool                                  bOn;
             std::chrono::steady_clock::time_point t0;
+            double                                startMs;
+            const VulkanProgram                  *program;
             ~JahCompileTimer()
             {
                 if( bOn )
                 {
-                    RenderSystem::_jahNoteShaderCompile( static_cast<uint64>(
+                    const uint64 us = static_cast<uint64>(
                         std::chrono::duration_cast<std::chrono::microseconds>( std::chrono::steady_clock::now() -
                                                                                t0 )
-                            .count() ) );
+                            .count() );
+                    RenderSystem::_jahNoteShaderCompile( us );
+                    RenderSystem::JahCompileEntry e = RenderSystem::_jahEntry(
+                        RenderSystem::JahKindShader, program->getName().c_str(), startMs );
+                    e.hostMs = double( us ) / 1000.0;
+                    e.result = program->mCompiled ? RenderSystem::JahMade : RenderSystem::JahFailed;
+                    RenderSystem::_jahNoteCompile( e );
                 }
             }
-        } jahTimer = { !bReflectingArrays, std::chrono::steady_clock::now() };
+        } jahTimer = { !bReflectingArrays, std::chrono::steady_clock::now(), RenderSystem::_jahReportMs(), this };
 
         mCompiled = false;
         mCompileError = false;

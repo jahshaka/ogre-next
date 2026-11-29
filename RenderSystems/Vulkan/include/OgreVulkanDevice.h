@@ -276,6 +276,30 @@ namespace Ogre
 
         /// Extensions requested when created. Sorted
         FastArray<IdString> mDeviceExtensions;
+        /// (Jahshaka, SHADER-SYSTEM-1 stage 8) VK_EXT_pipeline_creation_feedback is on this device: every pipeline
+        /// create chains a VkPipelineCreationFeedbackCreateInfo (jahFeedbackChain); without it a create's hit is unknown
+        bool mJahCreationFeedback = false;
+
+        /** (Jahshaka, SHADER-SYSTEM-1 stage 8) THE ONE NOTE OF A PIPELINE CREATE, for the render system's two sites
+            and the host's raw ones: jahFeedbackBegin chains the feedback into the create info's pNext (where the
+            device has the extension) and starts the bracket; jahFeedbackNote, after the call, writes the report's
+            entry (RenderSystem::_jahNoteCompile) - the driver's duration, its cache-hit bit, the result. Never
+            throws. A create that never ran (a deadline past) or was served by a share notes through
+            jahFeedbackNote too, with its result. */
+        struct JahFeedback
+        {
+            VkPipelineCreationFeedbackEXT           whole;
+            VkPipelineCreationFeedbackCreateInfoEXT info;
+            double                                  startMs;
+            bool                                    chained;
+        };
+        void jahFeedbackBegin( JahFeedback &fb, const void *&pNext ) const;
+        /// A create's result as the report's class (RenderSystem::JahCreateResult): made, deferred, failed
+        static uint8 jahResultOf( VkResult r );
+        /// kind: RenderSystem::JahCompileKind; resultClass: RenderSystem::JahCreateResult; vsKey / psKey: a graphics
+        /// create's programs; aheadId: a ray worker's build
+        static void jahFeedbackNote( const JahFeedback &fb, uint8 kind, const char *name, uint8 resultClass,
+                                     uint64 vsKey = 0u, uint64 psKey = 0u, uint32 aheadId = UINT32_MAX );
 
         VulkanVaoManager *mVaoManager;
         VulkanRenderSystem *mRenderSystem;

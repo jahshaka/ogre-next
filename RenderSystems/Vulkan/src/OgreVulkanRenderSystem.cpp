@@ -2071,6 +2071,9 @@ namespace Ogre
 
         // (Jahshaka, SHADER-SYSTEM-1 7.7) THE SHARE: the content's pipeline - the module the driver is given and the
         // layout it is built against - made already or being made, serves.
+        // (Jahshaka, SHADER-SYSTEM-1 stage 8) the compile report's entry, its bracket from here: a share's is its wait
+        VulkanDevice::JahFeedback jahFb;
+        mDevice->jahFeedbackBegin( jahFb, computeInfo.pNext );
         JahComputeShareKey key;
         const std::vector<uint32> &spirv = computeShader->getSpirv();
         MurmurHash3_x64_128( spirv.data(), static_cast<int>( spirv.size() * sizeof( uint32 ) ), IdString::Seed,
@@ -2087,6 +2090,8 @@ namespace Ogre
                     --mJahComputePooled;  // back out of the pool
                 share->lastUse = ++mJahComputeShareClock;
                 newPso->rsData = new VulkanHlmsPso( share->pipeline, rootLayout );
+                lock.unlock();
+                VulkanDevice::jahFeedbackNote( jahFb, JahKindCompute, computeShader->getName().c_str(), JahShared );
                 return;
             }
             share->building = true;
@@ -2123,6 +2128,8 @@ namespace Ogre
         _jahNoteComputePso( static_cast<uint64>( std::chrono::duration_cast<std::chrono::microseconds>(
                                                      std::chrono::steady_clock::now() - jahT0 )
                                                      .count() ) );
+        VulkanDevice::jahFeedbackNote( jahFb, JahKindCompute, computeShader->getName().c_str(),
+                                       VulkanDevice::jahResultOf( result ) );
         {
             // The create is over, made or failed: a waiter takes the pipeline, or makes it itself.
             std::lock_guard<std::mutex> lock( mJahComputeShareMutex );
@@ -4569,6 +4576,9 @@ namespace Ogre
 
         VkPipeline vulkanPso = 0;
         const bool jahCreates = !( deadlineMissed && !mDevice->mDeviceExtraFeatures.pipelineCreationCacheControl );
+        // (Jahshaka, SHADER-SYSTEM-1 stage 8) the compile report's entry: the driver's own account of the create
+        VulkanDevice::JahFeedback jahFb;
+        mDevice->jahFeedbackBegin( jahFb, pipeline.pNext );
         const std::chrono::steady_clock::time_point jahT0 = std::chrono::steady_clock::now();
         VkResult result = !jahCreates ? VK_PIPELINE_COMPILE_REQUIRED_EXT
                                       : vkCreateGraphicsPipelines( mDevice->mDevice, mDevice->mPipelineCache, 1u,
@@ -4579,6 +4589,18 @@ namespace Ogre
             _jahNoteGraphicsPso( static_cast<uint64>( std::chrono::duration_cast<std::chrono::microseconds>(
                                                           std::chrono::steady_clock::now() - jahT0 )
                                                           .count() ) );
+        }
+        {
+            const auto jahKey = []( const GpuProgramPtr &p ) -> uint64 {
+                const GpuProgram *g = p ? p->_getBindingDelegate() : 0;
+                return g ? static_cast<uint64>( std::hash<String>()( g->_jahMicrocodeCacheKey() ) ) : 0u;
+            };
+            // A deadline past with no create asked is DEFERRED like the driver's COMPILE_REQUIRED: never a miss
+            VulkanDevice::jahFeedbackNote( jahFb, JahKindGraphics, newPso->pixelShader
+                                                                       ? newPso->pixelShader->getName().c_str()
+                                                                       : "",
+                                           VulkanDevice::jahResultOf( result ), jahKey( newPso->vertexShader ),
+                                           jahKey( newPso->pixelShader ) );
         }
         if( result == VK_PIPELINE_COMPILE_REQUIRED_EXT )
             return false;

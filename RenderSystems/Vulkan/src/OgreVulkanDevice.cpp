@@ -1132,6 +1132,7 @@ namespace Ogre
                 mDeviceExtensions.push_back( ext.extensionName );
             }
             std::sort( mDeviceExtensions.begin(), mDeviceExtensions.end() );
+            mJahCreationFeedback = hasDeviceExtension( VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME );
 
             // Initialize mDeviceExtraFeatures
             VkPhysicalDeviceFeatures2 deviceFeatures2;
@@ -1337,6 +1338,9 @@ namespace Ogre
                 outExtensions.push_back( VK_KHR_MAINTENANCE2_EXTENSION_NAME );
             else if( extensionName == VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME )
                 outExtensions.push_back( VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME );
+            // Jahshaka (SHADER-SYSTEM-1 stage 8): every pipeline create says what the driver did (the compile report)
+            else if( extensionName == VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME )
+                outExtensions.push_back( VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME );
             else if( extensionName == VK_EXT_SHADER_SUBGROUP_VOTE_EXTENSION_NAME )
                 outExtensions.push_back( VK_EXT_SHADER_SUBGROUP_VOTE_EXTENSION_NAME );
             else if( extensionName == VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME )
@@ -1522,6 +1526,7 @@ namespace Ogre
             mDeviceExtensions.push_back( ext );
         }
         std::sort( mDeviceExtensions.begin(), mDeviceExtensions.end() );
+        mJahCreationFeedback = hasDeviceExtension( VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME );
 
         // Setup queue creation
         FastArray<VkDeviceQueueCreateInfo> queueCreateInfo;
@@ -1657,6 +1662,51 @@ namespace Ogre
         FastArray<IdString>::const_iterator itor =
             std::lower_bound( mDeviceExtensions.begin(), mDeviceExtensions.end(), extension );
         return itor != mDeviceExtensions.end() && *itor == extension;
+    }
+    //-------------------------------------------------------------------------
+    void VulkanDevice::jahFeedbackBegin( JahFeedback &fb, const void *&pNext ) const
+    {
+        memset( &fb, 0, sizeof( fb ) );
+        fb.chained = mJahCreationFeedback;
+        if( fb.chained )
+        {
+            // The whole pipeline's feedback alone: a stage count of 0 is valid (no per-stage array)
+            fb.info.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO_EXT;
+            fb.info.pNext = pNext;
+            fb.info.pPipelineCreationFeedback = &fb.whole;
+            pNext = &fb.info;
+        }
+        fb.startMs = RenderSystem::_jahReportMs();
+    }
+    //-------------------------------------------------------------------------
+    uint8 VulkanDevice::jahResultOf( VkResult r )
+    {
+        return r == VK_SUCCESS                       ? uint8( RenderSystem::JahMade )
+               : r == VK_PIPELINE_COMPILE_REQUIRED_EXT ? uint8( RenderSystem::JahDeferred )
+                                                     : uint8( RenderSystem::JahFailed );
+    }
+    //-------------------------------------------------------------------------
+    void VulkanDevice::jahFeedbackNote( const JahFeedback &fb, uint8 kind, const char *name, uint8 resultClass,
+                                        uint64 vsKey, uint64 psKey, uint32 aheadId )
+    {
+        RenderSystem::JahCompileEntry e = RenderSystem::_jahEntry( kind, name, fb.startMs );
+        e.hostMs = RenderSystem::_jahReportMs() - fb.startMs;
+        e.result = resultClass;
+        e.vsKey = vsKey;
+        e.psKey = psKey;
+        e.aheadId = aheadId;
+        if( fb.chained )
+        {
+            e.feedback = RenderSystem::JahFeedbackOn;
+            if( fb.whole.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT_EXT )
+            {
+                e.feedback |= RenderSystem::JahFeedbackValid;
+                if( fb.whole.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT_EXT )
+                    e.feedback |= RenderSystem::JahFeedbackHit;
+                e.driverMs = double( fb.whole.duration ) / 1.0e6;  // ns
+            }
+        }
+        RenderSystem::_jahNoteCompile( e );
     }
     //-------------------------------------------------------------------------
     void VulkanDevice::initQueues()
