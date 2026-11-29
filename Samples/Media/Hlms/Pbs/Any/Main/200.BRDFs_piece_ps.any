@@ -71,8 +71,8 @@ INLINE midf3 BRDF( midf3 lightDir, midf3 lightDiffuse, midf3 lightSpecular, Pixe
                     pixelData.diffuse.xyz * lightDiffuse * fresnelD);
 }
 // Jahshaka: the light loops call BRDF_Sphere (BRDF_Default's sphere light); this BRDF takes the light as a point.
-INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 lightDiffuse, midf3 lightSpecular,
-						  PixelData pixelData PASSBUF_ARG_DECL )
+INLINE midf3 BRDF_Sphere( midf3 lightDir, float lightRadius, float lightDistance, midf3 lightDiffuse,
+						  midf3 lightSpecular, PixelData pixelData PASSBUF_ARG_DECL )
 {
 	return BRDF( lightDir, lightDiffuse, lightSpecular, pixelData PASSBUF_ARG );
 }
@@ -148,8 +148,8 @@ INLINE midf3 BRDF( midf3 lightDir, midf3 lightDiffuse, midf3 lightSpecular, Pixe
 					pixelData.diffuse.xyz * lightDiffuse * fresnelD);
 }
 // Jahshaka: the light loops call BRDF_Sphere (BRDF_Default's sphere light); this BRDF takes the light as a point.
-INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 lightDiffuse, midf3 lightSpecular,
-						  PixelData pixelData PASSBUF_ARG_DECL )
+INLINE midf3 BRDF_Sphere( midf3 lightDir, float lightRadius, float lightDistance, midf3 lightDiffuse,
+						  midf3 lightSpecular, PixelData pixelData PASSBUF_ARG_DECL )
 {
 	return BRDF( lightDir, lightDiffuse, lightSpecular, pixelData PASSBUF_ARG );
 }
@@ -164,12 +164,14 @@ INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 
 // DoSpotLights) call its attenuation and spot-cone functions whatever the BRDF.
 @insertpiece( JahBrdf )
 //Default BRDF
-// Jahshaka (PHOTON-7 stage 11): A LIGHT HAS A SIZE. The specular lobe is widened to `specAlpha` (the GGX alpha that
-// carries the light's angular size) and scaled by `specNorm`, per channel, so its reflected flux is the point lobe's -
-// JahSpecularAlbedo's jahSphereLightWiden, the one function the ray hits take too; the diffuse lobe keeps the surface's
-// own roughness. BRDF() below is the point form (specAlpha = the surface's alpha, specNorm = 1).
-INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 lightDiffuse, midf3 lightSpecular,
-						  PixelData pixelData PASSBUF_ARG_DECL )
+// Jahshaka (PHOTON-7 stage 11): A LIGHT HAS A SIZE. BRDF_Lobe is the lobe given its light's three terms: the specular
+// lobe widened to `specAlpha` (the GGX alpha that carries the light's angular size) and scaled by `specNorm`, per
+// channel, so its reflected flux is the point lobe's; and `oneMinusEsL`, the coupled diffuse's 1 - Es( NdotL ) (the
+// diffuse lobe keeps the surface's own roughness). BRDF_Sphere finds all three for a light of a size in one column of
+// the table (JahSpecularAlbedo's jahSphereLightLobe, whose widen the ray hits take too); BRDF() below is the point
+// form (specAlpha = the surface's alpha, specNorm = 1).
+INLINE midf3 BRDF_Lobe( midf3 lightDir, midf specAlpha, midf3 specNorm, float3 oneMinusEsL, midf3 lightDiffuse,
+						midf3 lightSpecular, PixelData pixelData PASSBUF_ARG_DECL )
 {
 	midf3 halfWay = normalize( lightDir + pixelData.viewDir );
 	midf NdotL = saturate( dot( pixelData.normal, lightDir ) );
@@ -225,11 +227,8 @@ INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 
 	// Jahshaka (MATERIAL-ENERGY-1 stage 3b): THE COUPLED DIFFUSE LOBE, JahBrdf's jahCoupledDiffuse (the owner's
 	// Form B) - ( 1 - Es( NdotL ) ) ( 1 - Es( NdotV ) ) / ( 1 - Es-bar ) per channel, the energy the specular lobe does
 	// not reflect, at THE LOBE'S roughness (jahLobePerceptualRoughness, the environment's too); the view's two terms are
-	// the pixel's, taken once (DefaultBodyPS, after custom_ps_preLights). Es( NdotL ) is one table read a light.
-	midf3 diffuseLobe	= midf3_c( jahCoupledDiffuse(
-		float3( 1.0, 1.0, 1.0 ) - jahSpecularEs( float( NdotL ), float( @insertpiece( jahLobePerceptualRoughness ) ),
-											   float3( pixelData.F0 ), float3( pixelData.specular.xyz ) ),
-		pixelData.jahOneMinusEsV, pixelData.jahOneMinusEsBar ) );
+	// the pixel's, taken once (DefaultBodyPS, after custom_ps_preLights). 1 - Es( NdotL ) is the light's: oneMinusEsL.
+	midf3 diffuseLobe	= midf3_c( jahCoupledDiffuse( oneMinusEsL, pixelData.jahOneMinusEsV, pixelData.jahOneMinusEsBar ) );
 
 	@property( fresnel_has_diffuse )
 		@property( fresnel_separate_diffuse )
@@ -273,11 +272,29 @@ INLINE midf3 BRDF_Sphere( midf3 lightDir, midf specAlpha, midf3 specNorm, midf3 
 		return NdotL * (Rs * lightSpecular + Rd * lightDiffuse);
 	@end
 }
+// A light of source radius `lightRadius` at `lightDistance` (the light loops'): its three terms from one column, the
+// coupled diffuse's 1 - Es( mu ) in jahSpecularEs's form on the shared read, at the one cosine mu = NdotL.
+INLINE midf3 BRDF_Sphere( midf3 lightDir, float lightRadius, float lightDistance, midf3 lightDiffuse,
+						  midf3 lightSpecular, PixelData pixelData PASSBUF_ARG_DECL )
+{
+	float specAlpha, lobeA, lobeB;
+	const float3 specNorm = jahSphereLightLobe( float( pixelData.roughness ), lightRadius, lightDistance,
+												saturate( dot( float3( pixelData.normal ), float3( lightDir ) ) ),
+												float3( pixelData.F0 ), 1.0, float( @insertpiece( jahLobePerceptualRoughness ) ),
+												specAlpha, lobeA, lobeB );
+	const float3 oneMinusEsL = float3( 1.0, 1.0, 1.0 ) - float3( pixelData.specular.xyz ) *
+		( float3( pixelData.F0 ) * lobeA + float3( lobeB, lobeB, lobeB ) );
+	return BRDF_Lobe( lightDir, midf_c( specAlpha ), midf3_c( specNorm ), oneMinusEsL, lightDiffuse, lightSpecular,
+					  pixelData PASSBUF_ARG );
+}
 // The point form: a light of no size.
 INLINE midf3 BRDF( midf3 lightDir, midf3 lightDiffuse, midf3 lightSpecular, PixelData pixelData PASSBUF_ARG_DECL )
 {
-	return BRDF_Sphere( lightDir, pixelData.roughness, midf3_c( _h( 1.0 ), _h( 1.0 ), _h( 1.0 ) ), lightDiffuse,
-						lightSpecular, pixelData PASSBUF_ARG );
+	return BRDF_Lobe( lightDir, pixelData.roughness, midf3_c( _h( 1.0 ), _h( 1.0 ), _h( 1.0 ) ),
+					  float3( 1.0, 1.0, 1.0 ) - jahSpecularEs( float( saturate( dot( pixelData.normal, lightDir ) ) ),
+														   float( @insertpiece( jahLobePerceptualRoughness ) ),
+														   float3( pixelData.F0 ), float3( pixelData.specular.xyz ) ),
+					  lightDiffuse, lightSpecular, pixelData PASSBUF_ARG );
 }
 @end
 @end

@@ -68,22 +68,70 @@ vec3 jahSpecularEsBar( float r, vec3 F0, vec3 kS )
 // this table's directional albedo at the centre's cosine mu (F0 and w the caller's Fresnel). The coupled diffuse
 // (JahBrdf's jahCoupledDiffuse) takes 1 - Es( mu ) at the same centre, so a lamp of any size returns what it receives on
 // a white lobe (Studio's rtreflect.sphere_glint_energy). The ONE function every reader of a punctual light's glint takes:
-// the pixel's BRDF_Default and the ray hits (Jahshaka's jah_rq_hit_direct / jah_rq_card_lights). A light of no size
-// returns alpha and 1. INSIDE THE HIGHLIGHT the shape is a GGX blob where a mirror's exact image of a sphere is a flat
-// disc; its flux and its extent are the sphere's. The centre's cosine stands for the disc's: a second-order residual in
-// s, largest on a smooth dielectric (the row states it).
+// jahSphereLightLobe, the pixel's BRDF_Default through BRDF_Sphere and the ray hits (Jahshaka's jah_rq_hit_direct /
+// jah_rq_card_lights) through jahSphereLightWiden. A light of no size returns alpha and 1. INSIDE THE HIGHLIGHT the
+// shape is a GGX blob where a mirror's exact image of a sphere is a flat disc; its flux and its extent are the sphere's.
+// The centre's cosine stands for the disc's: a second-order residual in s, largest on a smooth dielectric (the row
+// states it).
 const float kJahSphereLobeK = 0.777;
-vec3 jahSphereLightWiden( float alpha, float radius, float d, float mu, vec3 F0, float w, out float alphaWide )
+
+// A LIGHT'S THREE READS SHARE ONE COLUMN (MATERIAL-ENERGY-1, M1a: the lobe's cost): the pixel reads the table three times a
+// light, all at the light's one cosine mu - the widen's two, at alpha and at alpha', and the coupled diffuse's Es( mu ) at
+// the lobe's roughness lobeR (JahBrdf's jahCoupledDiffuse). One cosine is one column of the table: a read whose row falls
+// in the first read's cell row takes that cell's loads, else it loads its own cell. Every value is jahSpecularAlbedo's,
+// operation for operation (the same cell interpolated in v, then in r): the same picture with fewer loads.
+// jahSpecularAlbedoCell: cell k's two rows (k, k + 64) interpolated in v at fx, for A (a0, a1) and for B (b0, b1).
+void jahSpecularAlbedoCell( int k, float fx, out float a0, out float a1, out float b0, out float b1 )
+{
+	a0 = mix( JAH_SPEC_ALBEDO( k ), JAH_SPEC_ALBEDO( k + 2 ), fx );
+	a1 = mix( JAH_SPEC_ALBEDO( k + 64 ), JAH_SPEC_ALBEDO( k + 66 ), fx );
+	b0 = mix( JAH_SPEC_ALBEDO( k + 1 ), JAH_SPEC_ALBEDO( k + 3 ), fx );
+	b1 = mix( JAH_SPEC_ALBEDO( k + 65 ), JAH_SPEC_ALBEDO( k + 67 ), fx );
+}
+
+// jahSphereLightLobe: the widen (its normaliser returned, alphaWide set) and A( mu, lobeR ), B( mu, lobeR ) for the
+// caller's coupled lobe, Es = kS ( F0 lobeA + lobeB ) (jahSpecularEs's form).
+vec3 jahSphereLightLobe( float alpha, float radius, float d, float mu, vec3 F0, float w, float lobeR, out float alphaWide,
+						 out float lobeA, out float lobeB )
 {
 	const float a = max( alpha, 0.001 );
 	alphaWide = a;
 	if( !( radius > 0.0 ) || !( d > radius ) )
+	{
+		jahSpecularAlbedo( mu, lobeR, lobeA, lobeB );
 		return vec3( 1.0 );
+	}
 	const float ks = kJahSphereLobeK * asin( radius / d );
 	alphaWide = min( sqrt( a * a + ks * ks ), 1.0 );
-	float pa, pb, wa, wb;
-	jahSpecularAlbedo( mu, sqrt( a ), pa, pb );
-	jahSpecularAlbedo( mu, sqrt( alphaWide ), wa, wb );
+	const float x = clamp( mu, 0.0, 1.0 ) * 31.0;
+	const int i0 = min( int( x ), 30 );
+	const float fx = x - float( i0 );
+	const float yP = clamp( sqrt( a ), 0.0, 1.0 ) * 31.0;
+	const int jP = min( int( yP ), 30 );
+	const float yW = clamp( sqrt( alphaWide ), 0.0, 1.0 ) * 31.0;
+	const int jW = min( int( yW ), 30 );
+	const float yL = clamp( lobeR, 0.0, 1.0 ) * 31.0;
+	const int jL = min( int( yL ), 30 );
+	float a0, a1, b0, b1;
+	jahSpecularAlbedoCell( 2 * ( 32 * jP + i0 ), fx, a0, a1, b0, b1 );
+	const float pa = mix( a0, a1, yP - float( jP ) );
+	const float pb = mix( b0, b1, yP - float( jP ) );
+	float c0 = a0, c1 = a1, e0 = b0, e1 = b1;
+	if( jW != jP )
+		jahSpecularAlbedoCell( 2 * ( 32 * jW + i0 ), fx, c0, c1, e0, e1 );
+	const float wa = mix( c0, c1, yW - float( jW ) );
+	const float wb = mix( e0, e1, yW - float( jW ) );
+	if( jL != jP )
+		jahSpecularAlbedoCell( 2 * ( 32 * jL + i0 ), fx, a0, a1, b0, b1 );
+	lobeA = mix( a0, a1, yL - float( jL ) );
+	lobeB = mix( b0, b1, yL - float( jL ) );
 	return ( F0 * pa + vec3( w * pb ) ) / max( F0 * wa + vec3( w * wb ), vec3( 1e-6 ) );
+}
+
+// The widen alone (the ray hits): its lobe read is asked at the first read's own row, so it costs no load of its own.
+vec3 jahSphereLightWiden( float alpha, float radius, float d, float mu, vec3 F0, float w, out float alphaWide )
+{
+	float lobeA, lobeB;
+	return jahSphereLightLobe( alpha, radius, d, mu, F0, w, sqrt( max( alpha, 0.001 ) ), alphaWide, lobeA, lobeB );
 }
 @end
