@@ -30,6 +30,8 @@ THE SOFTWARE.
 
 #include <chrono>
 
+#include "Hash/MurmurHash3.h"
+
 #include "OgreVulkanAsyncComputeQueue.h"
 
 #include "OgreRenderPassDescriptor.h"
@@ -431,8 +433,7 @@ namespace Ogre
             // (Jahshaka, 7.7) THE SHARE's POOL is emptied before the device goes, and closed: a pipeline whose
             // last PSO goes after this is destroyed at once (Ogre's delayed destroy), as upstream does.
             std::lock_guard<std::mutex> lock( mJahComputeShareMutex );
-            for( std::map<const VulkanProgram *, JahComputeShare>::iterator e = mJahComputeShares.begin();
-                 e != mJahComputeShares.end(); )
+            for( JahComputeShareMap::iterator e = mJahComputeShares.begin(); e != mJahComputeShares.end(); )
             {
                 if( e->second.refs == 0u && e->second.pipeline && !e->second.building )
                 {
@@ -2068,11 +2069,17 @@ namespace Ogre
 
         VulkanRootLayout *rootLayout = computeShader->getRootLayout();
 
-        // (Jahshaka, SHADER-SYSTEM-1 7.7) THE SHARE: the program's pipeline, made already or being made, serves.
+        // (Jahshaka, SHADER-SYSTEM-1 7.7) THE SHARE: the content's pipeline - the module the driver is given and the
+        // layout it is built against - made already or being made, serves.
+        JahComputeShareKey key;
+        const std::vector<uint32> &spirv = computeShader->getSpirv();
+        MurmurHash3_x64_128( spirv.data(), static_cast<int>( spirv.size() * sizeof( uint32 ) ), IdString::Seed,
+                             key.source );
+        key.rootLayout = rootLayout;
         JahComputeShare *share;
         {
             std::unique_lock<std::mutex> lock( mJahComputeShareMutex );
-            share = &mJahComputeShares[computeShader];  // a map's node: stable while building or held
+            share = &mJahComputeShares[key];  // a map's node: stable while building or held
             mJahComputeShareBuilt.wait( lock, [share] { return !share->building; } );
             if( share->pipeline )
             {
@@ -2083,7 +2090,6 @@ namespace Ogre
                 return;
             }
             share->building = true;
-            share->program = newPso->computeShader;
         }
 
         computeInfo.layout = rootLayout->createVulkanHandles();
@@ -2109,7 +2115,7 @@ namespace Ogre
                 share->pipeline = vulkanPso;
                 share->refs = 1u;
                 share->lastUse = ++mJahComputeShareClock;
-                mJahComputeShareOf[vulkanPso] = computeShader;
+                mJahComputeShareOf[vulkanPso] = key;
             }
             mJahComputeShareBuilt.notify_all();
         }
@@ -2158,13 +2164,13 @@ namespace Ogre
     void VulkanRenderSystem::jahReleaseComputePipeline( VkPipeline pipeline )
     {
         std::lock_guard<std::mutex> lock( mJahComputeShareMutex );
-        std::map<VkPipeline, const VulkanProgram *>::iterator of = mJahComputeShareOf.find( pipeline );
+        std::map<VkPipeline, JahComputeShareKey>::iterator of = mJahComputeShareOf.find( pipeline );
         OGRE_ASSERT_LOW( of != mJahComputeShareOf.end() );
-        std::map<const VulkanProgram *, JahComputeShare>::iterator it = mJahComputeShares.find( of->second );
+        JahComputeShareMap::iterator it = mJahComputeShares.find( of->second );
         if( --it->second.refs > 0u )
             return;
         // A pipeline in use by a frame in flight is destroyed by Ogre's delayed destroy, never at once.
-        const auto destroy = [this]( std::map<const VulkanProgram *, JahComputeShare>::iterator e )
+        const auto destroy = [this]( JahComputeShareMap::iterator e )
         {
             delayed_vkDestroyPipeline( mVaoManager, mDevice->mDevice, e->second.pipeline, 0 );
             mJahComputeShareOf.erase( e->second.pipeline );
@@ -2179,9 +2185,8 @@ namespace Ogre
         if( ++mJahComputePooled <= kComputePipelinePool )
             return;
         // THE BOUND: the least recently used pooled pipeline goes.
-        std::map<const VulkanProgram *, JahComputeShare>::iterator lru = mJahComputeShares.end();
-        for( std::map<const VulkanProgram *, JahComputeShare>::iterator e = mJahComputeShares.begin();
-             e != mJahComputeShares.end(); ++e )
+        JahComputeShareMap::iterator lru = mJahComputeShares.end();
+        for( JahComputeShareMap::iterator e = mJahComputeShares.begin(); e != mJahComputeShares.end(); ++e )
         {
             if( e->second.refs == 0u && e->second.pipeline && !e->second.building &&
                 ( lru == mJahComputeShares.end() || e->second.lastUse < lru->second.lastUse ) )

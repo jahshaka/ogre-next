@@ -123,24 +123,38 @@ namespace Ogre
         HlmsPso const *mPso;
         HlmsComputePso const *mComputePso;
 
-        /** (Jahshaka fork, SHADER-SYSTEM-1 stage 7.7) THE COMPUTE PIPELINE SHARE: ONE driver pipeline per program
-            - the program object is HlmsCompute's one per program key (the generated source + the root layout) and
-            the root layout is the program's - counted by the PSOs holding it (a job's clones, a second scene's).
-            A create whose program is BUILDING on another thread waits for that create, never makes a second; at
+        /** (Jahshaka fork, SHADER-SYSTEM-1 stage 7.7) THE COMPUTE PIPELINE SHARE: ONE driver pipeline per CONTENT -
+            the program's source (its 128-bit hash: HlmsCompute's program key) and its root layout (the program
+            manager's one object per layout) - counted by the PSOs holding it (a job's clones, a second scene's).
+            A create whose content is BUILDING on another thread waits for that create, never makes a second; at
             0 references the pipeline waits in a bounded LRU pool (kComputePipelinePool, by a use counter, never
-            by time), emptied before the device goes (destroyVkResources0). PSOs are made on the render thread
-            and on the background compiler's threads: under mJahComputeShareMutex. */
+            by time), emptied before the device goes (destroyVkResources0). Nothing of a program is held: a
+            program's life stays its own. PSOs are made on the render thread and on the background compiler's
+            threads: under mJahComputeShareMutex. */
+        struct JahComputeShareKey
+        {
+            uint64                  source[2];
+            const VulkanRootLayout *rootLayout;
+            bool operator<( const JahComputeShareKey &o ) const
+            {
+                if( source[0] != o.source[0] )
+                    return source[0] < o.source[0];
+                if( source[1] != o.source[1] )
+                    return source[1] < o.source[1];
+                return rootLayout < o.rootLayout;
+            }
+        };
         struct JahComputeShare
         {
-            GpuProgramPtr program;  ///< held: the key's program cannot die and another be made at its address
-            VkPipeline    pipeline = 0;
-            uint32        refs = 0u;
-            bool          building = false;
-            uint64        lastUse = 0u;
+            VkPipeline pipeline = 0;
+            uint32     refs = 0u;
+            bool       building = false;
+            uint64     lastUse = 0u;
         };
         static constexpr size_t kComputePipelinePool = 64u;
-        std::map<const VulkanProgram *, JahComputeShare> mJahComputeShares;
-        std::map<VkPipeline, const VulkanProgram *>      mJahComputeShareOf;
+        typedef std::map<JahComputeShareKey, JahComputeShare> JahComputeShareMap;
+        JahComputeShareMap                       mJahComputeShares;
+        std::map<VkPipeline, JahComputeShareKey> mJahComputeShareOf;
         std::mutex                                       mJahComputeShareMutex;
         std::condition_variable                          mJahComputeShareBuilt;
         uint64                                           mJahComputeShareClock = 0u;
