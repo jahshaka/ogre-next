@@ -30,6 +30,9 @@ THE SOFTWARE.
 #define _OgreVulkanRenderSystem_H_
 
 #include <atomic>
+#include <condition_variable>
+#include <map>
+#include <mutex>
 #include "OgreVulkanPrerequisites.h"
 
 #include "OgreHlmsPso.h"
@@ -119,6 +122,32 @@ namespace Ogre
 
         HlmsPso const *mPso;
         HlmsComputePso const *mComputePso;
+
+        /** (Jahshaka fork, SHADER-SYSTEM-1 stage 7.7) THE COMPUTE PIPELINE SHARE: ONE driver pipeline per program
+            - the program object is HlmsCompute's one per program key (the generated source + the root layout) and
+            the root layout is the program's - counted by the PSOs holding it (a job's clones, a second scene's).
+            A create whose program is BUILDING on another thread waits for that create, never makes a second; at
+            0 references the pipeline waits in a bounded LRU pool (kComputePipelinePool, by a use counter, never
+            by time), emptied before the device goes (destroyVkResources0). PSOs are made on the render thread
+            and on the background compiler's threads: under mJahComputeShareMutex. */
+        struct JahComputeShare
+        {
+            GpuProgramPtr program;  ///< held: the key's program cannot die and another be made at its address
+            VkPipeline    pipeline = 0;
+            uint32        refs = 0u;
+            bool          building = false;
+            uint64        lastUse = 0u;
+        };
+        static constexpr size_t kComputePipelinePool = 64u;
+        std::map<const VulkanProgram *, JahComputeShare> mJahComputeShares;
+        std::map<VkPipeline, const VulkanProgram *>      mJahComputeShareOf;
+        std::mutex                                       mJahComputeShareMutex;
+        std::condition_variable                          mJahComputeShareBuilt;
+        uint64                                           mJahComputeShareClock = 0u;
+        size_t                                           mJahComputePooled = 0u;
+        bool                                             mJahComputePoolOpen = true;
+        /// A PSO's reference dropped: at 0 into the pool (the least recently used beyond its bound destroyed).
+        void jahReleaseComputePipeline( VkPipeline pipeline );
 
         uint32_t mStencilRefValue;
         bool mStencilEnabled;

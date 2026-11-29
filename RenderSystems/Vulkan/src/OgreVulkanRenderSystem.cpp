@@ -427,6 +427,25 @@ namespace Ogre
     //-------------------------------------------------------------------------
     void VulkanRenderSystem::destroyVkResources0()
     {
+        {
+            // (Jahshaka, 7.7) THE SHARE's POOL is emptied before the device goes, and closed: a pipeline whose
+            // last PSO goes after this is destroyed at once (Ogre's delayed destroy), as upstream does.
+            std::lock_guard<std::mutex> lock( mJahComputeShareMutex );
+            for( std::map<const VulkanProgram *, JahComputeShare>::iterator e = mJahComputeShares.begin();
+                 e != mJahComputeShares.end(); )
+            {
+                if( e->second.refs == 0u && e->second.pipeline && !e->second.building )
+                {
+                    delayed_vkDestroyPipeline( mVaoManager, mDevice->mDevice, e->second.pipeline, 0 );
+                    mJahComputeShareOf.erase( e->second.pipeline );
+                    e = mJahComputeShares.erase( e );
+                }
+                else
+                    ++e;
+            }
+            mJahComputePooled = 0u;
+            mJahComputePoolOpen = false;
+        }
         for( ConstBufferPacked *constBuffer : mAutoParamsBuffer )
         {
             if( constBuffer->getMappingState() != MS_UNMAPPED )
@@ -2048,6 +2067,25 @@ namespace Ogre
         computeShader->fillPipelineShaderStageCi( computeInfo.stage );
 
         VulkanRootLayout *rootLayout = computeShader->getRootLayout();
+
+        // (Jahshaka, SHADER-SYSTEM-1 7.7) THE SHARE: the program's pipeline, made already or being made, serves.
+        JahComputeShare *share;
+        {
+            std::unique_lock<std::mutex> lock( mJahComputeShareMutex );
+            share = &mJahComputeShares[computeShader];  // a map's node: stable while building or held
+            mJahComputeShareBuilt.wait( lock, [share] { return !share->building; } );
+            if( share->pipeline )
+            {
+                if( share->refs++ == 0u )
+                    --mJahComputePooled;  // back out of the pool
+                share->lastUse = ++mJahComputeShareClock;
+                newPso->rsData = new VulkanHlmsPso( share->pipeline, rootLayout );
+                return;
+            }
+            share->building = true;
+            share->program = newPso->computeShader;
+        }
+
         computeInfo.layout = rootLayout->createVulkanHandles();
 
 #if OGRE_DEBUG_MODE >= OGRE_DEBUG_HIGH
@@ -2062,6 +2100,19 @@ namespace Ogre
         _jahNoteComputePso( static_cast<uint64>( std::chrono::duration_cast<std::chrono::microseconds>(
                                                      std::chrono::steady_clock::now() - jahT0 )
                                                      .count() ) );
+        {
+            // The create is over, made or failed: a waiter takes the pipeline, or makes it itself.
+            std::lock_guard<std::mutex> lock( mJahComputeShareMutex );
+            share->building = false;
+            if( result == VK_SUCCESS )
+            {
+                share->pipeline = vulkanPso;
+                share->refs = 1u;
+                share->lastUse = ++mJahComputeShareClock;
+                mJahComputeShareOf[vulkanPso] = computeShader;
+            }
+            mJahComputeShareBuilt.notify_all();
+        }
         checkVkResult( mDevice, result, "vkCreateComputePipelines" );
 
 #if OGRE_DEBUG_MODE >= OGRE_DEBUG_MEDIUM
@@ -2099,9 +2150,47 @@ namespace Ogre
         if( VulkanHlmsPso *vulkanPso = static_cast<VulkanHlmsPso *>( pso->rsData ) )
         {
             pso->rsData = 0;
-            delayed_vkDestroyPipeline( mVaoManager, mDevice->mDevice, vulkanPso->pso, 0 );
+            jahReleaseComputePipeline( vulkanPso->pso );
             delete vulkanPso;
         }
+    }
+    //-------------------------------------------------------------------------
+    void VulkanRenderSystem::jahReleaseComputePipeline( VkPipeline pipeline )
+    {
+        std::lock_guard<std::mutex> lock( mJahComputeShareMutex );
+        std::map<VkPipeline, const VulkanProgram *>::iterator of = mJahComputeShareOf.find( pipeline );
+        OGRE_ASSERT_LOW( of != mJahComputeShareOf.end() );
+        std::map<const VulkanProgram *, JahComputeShare>::iterator it = mJahComputeShares.find( of->second );
+        if( --it->second.refs > 0u )
+            return;
+        // A pipeline in use by a frame in flight is destroyed by Ogre's delayed destroy, never at once.
+        const auto destroy = [this]( std::map<const VulkanProgram *, JahComputeShare>::iterator e )
+        {
+            delayed_vkDestroyPipeline( mVaoManager, mDevice->mDevice, e->second.pipeline, 0 );
+            mJahComputeShareOf.erase( e->second.pipeline );
+            mJahComputeShares.erase( e );
+        };
+        if( !mJahComputePoolOpen )
+        {
+            destroy( it );
+            return;
+        }
+        it->second.lastUse = ++mJahComputeShareClock;
+        if( ++mJahComputePooled <= kComputePipelinePool )
+            return;
+        // THE BOUND: the least recently used pooled pipeline goes.
+        std::map<const VulkanProgram *, JahComputeShare>::iterator lru = mJahComputeShares.end();
+        for( std::map<const VulkanProgram *, JahComputeShare>::iterator e = mJahComputeShares.begin();
+             e != mJahComputeShares.end(); ++e )
+        {
+            if( e->second.refs == 0u && e->second.pipeline && !e->second.building &&
+                ( lru == mJahComputeShares.end() || e->second.lastUse < lru->second.lastUse ) )
+            {
+                lru = e;
+            }
+        }
+        destroy( lru );
+        --mJahComputePooled;
     }
     //-------------------------------------------------------------------------
     void VulkanRenderSystem::_beginFrame() {}
