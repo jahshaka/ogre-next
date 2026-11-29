@@ -956,30 +956,80 @@ namespace Ogre
         }
     }
     //-----------------------------------------------------------------------------------
+    // (Jahshaka) EVERY COUNT CHECKED AGAINST THE BYTES PRESENT. Upstream trusted each count and length it read: a
+    // count from bytes of another form reserved from it (std::length_error, which no Ogre::Exception catch holds: a
+    // crash) or looped on it, and a short read left its value uninitialised to drive the next loop. Now every read is
+    // whole, every string's length fits the bytes left and every count fits them at the smallest bytes its entry takes
+    // (saveTo's layout, the c_jahMin* below); anything else throws ERR_INVALIDPARAMS naming the stream, before the
+    // count drives a loop or an allocation. The stream must know its size (every caller's does: a file or a memory one).
+    static void jahRefuse( DataStreamPtr &dataStream, const String &what )
+    {
+        OGRE_EXCEPT( Exception::ERR_INVALIDPARAMS,
+                     dataStream->getName() + ": " + what + " - not an Hlms disk cache this build reads",
+                     "HlmsDiskCache::loadFrom" );
+    }
+    static size_t jahBytesLeft( DataStreamPtr &dataStream )
+    {
+        const size_t at = dataStream->tell(), size = dataStream->size();
+        return size > at ? size - at : 0u;
+    }
+    static void jahReadWhole( DataStreamPtr &dataStream, void *dst, const size_t n )
+    {
+        if( dataStream->read( dst, n ) != n )
+            jahRefuse( dataStream, "cut short" );
+    }
+    // THE SMALLEST BYTES EACH LISTED THING TAKES (saveTo): an IdString its hash (its debug string only adds), a String
+    // its length, a RenderableCache its property count and one piece count per stage, a recipe that and one String per
+    // stage, a PSO that, its pass properties' count and its vertex buffers' count.
+    static const size_t c_jahMinIdString = sizeof( uint32 );
+    static const size_t c_jahMinString = sizeof( uint32 );
+    static const size_t c_jahMinProperty = c_jahMinIdString + sizeof( int32 );
+    static const size_t c_jahMinPiece = c_jahMinIdString + c_jahMinString;
+    static const size_t c_jahMinRenderableCache = sizeof( uint32 ) * ( 1u + NumShaderTypes );
+    static const size_t c_jahMinSourceCode = c_jahMinRenderableCache + c_jahMinString * NumShaderTypes;
+    static const size_t c_jahMinPieceFile = sizeof( uint64 ) * 2u + c_jahMinString * 2u;
+    static const size_t c_jahMinPso = c_jahMinRenderableCache + sizeof( uint32 ) * 2u;
+    static const size_t c_jahMinVertexBuffer = sizeof( uint32 );
+    static const size_t c_jahMinVertexElement =
+        sizeof( VertexElementType ) + sizeof( VertexElementSemantic ) + sizeof( uint32 );
+    static uint32 jahReadCount( DataStreamPtr &dataStream, const size_t minBytesEach, const char *what )
+    {
+        uint32 count = 0u;
+        jahReadWhole( dataStream, &count, sizeof( count ) );
+        const size_t left = jahBytesLeft( dataStream );
+        if( count > left / minBytesEach )
+        {
+            jahRefuse( dataStream, String( what ) + " count " + StringConverter::toString( count ) +
+                                       " exceeds what its " + StringConverter::toString( left ) +
+                                       " bytes hold" );
+        }
+        return count;
+    }
+    //-----------------------------------------------------------------------------------
     template <typename T>
     void read( DataStreamPtr &dataStream, T &value )
     {
-        dataStream->read( &value, sizeof( value ) );
+        jahReadWhole( dataStream, &value, sizeof( value ) );
     }
     template <typename T>
     T read( DataStreamPtr &dataStream )
     {
         T value;
-        dataStream->read( &value, sizeof( value ) );
+        jahReadWhole( dataStream, &value, sizeof( value ) );
         return value;
     }
     template <>
     void read<bool>( DataStreamPtr &dataStream, bool &value )
     {
         uint8 valueU8;
-        dataStream->read( &valueU8, sizeof( valueU8 ) );
+        jahReadWhole( dataStream, &valueU8, sizeof( valueU8 ) );
         value = valueU8 != 0u;
     }
     template <>
     bool read<bool>( DataStreamPtr &dataStream )
     {
         uint8 value;
-        dataStream->read( &value, sizeof( value ) );
+        jahReadWhole( dataStream, &value, sizeof( value ) );
         return value != 0u;
     }
     //-----------------------------------------------------------------------------------
@@ -990,8 +1040,10 @@ namespace Ogre
         if( mDebugStrSize > 0 )
         {
             const uint16 strLength = read<uint16>( dataStream );
+            if( strLength > jahBytesLeft( dataStream ) )
+                jahRefuse( dataStream, "an IdString's debug string cut short" );
             const uint16 bytesToRead = std::min<uint16>( strLength, OGRE_DEBUG_STR_SIZE - 1u );
-            dataStream->read( hashedString.mDebugString, bytesToRead );
+            jahReadWhole( dataStream, hashedString.mDebugString, bytesToRead );
             hashedString.mDebugString[bytesToRead] = '\0';  // Force the string to be null-terminated
             dataStream->skip( strLength - bytesToRead );
         }
@@ -999,6 +1051,8 @@ namespace Ogre
         if( mDebugStrSize > 0 )
         {
             const uint16 strLength = read<uint16>( dataStream );
+            if( strLength > jahBytesLeft( dataStream ) )
+                jahRefuse( dataStream, "an IdString's debug string cut short" );
             dataStream->skip( strLength );
         }
 #endif
@@ -1007,14 +1061,21 @@ namespace Ogre
     void HlmsDiskCache::load( DataStreamPtr &dataStream, String &string )
     {
         const uint32 stringLength = read<uint32>( dataStream );
+        if( stringLength > jahBytesLeft( dataStream ) )
+        {
+            jahRefuse( dataStream, "a string's length " + StringConverter::toString( stringLength ) +
+                                       " exceeds the " +
+                                       StringConverter::toString( jahBytesLeft( dataStream ) ) +
+                                       " bytes left" );
+        }
         string.resize( stringLength );
         if( stringLength > 0u )
-            dataStream->read( &string[0], string.size() );
+            jahReadWhole( dataStream, &string[0], string.size() );
     }
     //-----------------------------------------------------------------------------------
     void HlmsDiskCache::load( DataStreamPtr &dataStream, HlmsPropertyVec &properties )
     {
-        uint32 numEntries = read<uint32>( dataStream );
+        uint32 numEntries = jahReadCount( dataStream, c_jahMinProperty, "a property list's" );
         properties.clear();
         properties.reserve( numEntries );
 
@@ -1036,7 +1097,7 @@ namespace Ogre
         // Load the pieces
         for( size_t i = 0; i < NumShaderTypes; ++i )
         {
-            uint32 numEntries = read<uint32>( dataStream );
+            uint32 numEntries = jahReadCount( dataStream, c_jahMinPiece, "a stage's piece" );
             // renderableCache.pieces[i].reserve( numEntries );
             renderableCache.pieces[i].clear();
 
@@ -1097,7 +1158,7 @@ namespace Ogre
         {
             // Load datablock's custom pieces
             // (Those that came from files. The ones from memory cannot be cached).
-            const uint32 numPieceFiles = read<uint32>( dataStream );
+            const uint32 numPieceFiles = jahReadCount( dataStream, c_jahMinPieceFile, "the piece files'" );
             mCache.datablockCustomPieceFiles.reserve( numPieceFiles );
             for( size_t i = 0u; i < numPieceFiles; ++i )
             {
@@ -1111,7 +1172,7 @@ namespace Ogre
 
         {
             // Load shaders
-            uint32 numEntries = read<uint32>( dataStream );
+            uint32 numEntries = jahReadCount( dataStream, c_jahMinSourceCode, "the recipes'" );
             mCache.sourceCode.reserve( numEntries );
 
             SourceCode sourceCode;
@@ -1126,7 +1187,7 @@ namespace Ogre
 
         {
             // Load PSOs
-            const uint32 numEntries = read<uint32>( dataStream );
+            const uint32 numEntries = jahReadCount( dataStream, c_jahMinPso, "the PSOs'" );
             mCache.pso.reserve( numEntries );
 
             Pso pso;
@@ -1135,7 +1196,8 @@ namespace Ogre
                 load( dataStream, pso.renderableCache );
                 load( dataStream, pso.passProperties );
 
-                const uint32 numVertexElements = read<uint32>( dataStream );
+                const uint32 numVertexElements =
+                    jahReadCount( dataStream, c_jahMinVertexBuffer, "a PSO's vertex buffers'" );
                 pso.pso.vertexElements.reserve( numVertexElements );
 
                 for( size_t j = 0; j < numVertexElements; ++j )
@@ -1143,7 +1205,8 @@ namespace Ogre
                     pso.pso.vertexElements.push_back( VertexElement2Vec() );
                     VertexElement2Vec &vertexElements = pso.pso.vertexElements.back();
 
-                    const uint32 numVertexElements2 = read<uint32>( dataStream );
+                    const uint32 numVertexElements2 =
+                        jahReadCount( dataStream, c_jahMinVertexElement, "a vertex buffer's element" );
                     vertexElements.reserve( numVertexElements2 );
 
                     for( size_t k = 0; k < numVertexElements2; ++k )

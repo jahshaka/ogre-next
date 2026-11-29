@@ -32,6 +32,7 @@ THE SOFTWARE.
 #include "OgreHighLevelGpuProgramManager.h"
 #include "OgreRenderSystem.h"
 #include "OgreRoot.h"
+#include "OgreStringConverter.h"
 
 #include "Hash/MurmurHash3.h"
 
@@ -409,32 +410,60 @@ namespace Ogre
     //---------------------------------------------------------------------
     void GpuProgramManager::loadMicrocodeCache( DataStreamPtr stream )
     {
-        ScopedLock lock( mMicrocodeCacheMutex );
-        mMicrocodeCache.clear();
-        mJahUsedMicrocode.clear();  // (Jahshaka) F10: a loaded map is unused until hit
+        // (Jahshaka) EVERY COUNT CHECKED AGAINST THE BYTES PRESENT, AND ALL OR NOTHING. Upstream trusted the entry
+        // count and each length it read: a stream of another form (a zstd frame handed in as it was stored) spun ~4.3
+        // billion iterations allocating from garbage - a hung boot - and a truncated one filled the map with cut
+        // microcode. Now the count must fit the bytes after it at the smallest entry (a hash and a length), each length
+        // the bytes left, and each read be whole; anything else throws ERR_INVALIDPARAMS naming the stream, and the map
+        // is swapped in only when the whole stream read (a refused stream leaves it as it was). The stream must know its
+        // size (every caller's does: a file or a memory stream).
+        const auto refuse = [&stream]( const String &what ) {
+            OGRE_EXCEPT( Exception::ERR_INVALIDPARAMS,
+                         stream->getName() + ": " + what + " - not a microcode cache this build reads",
+                         "GpuProgramManager::loadMicrocodeCache" );
+        };
+        const auto left = [&stream]() -> size_t {
+            const size_t at = stream->tell(), size = stream->size();
+            return size > at ? size - at : 0u;
+        };
+        const auto readWhole = [&]( void *dst, const size_t n, const char *what ) {
+            if( stream->read( dst, n ) != n )
+                refuse( String( what ) + " cut short" );
+        };
 
-        // write the size of the array
         uint32 sizeOfArray = 0;
-        stream->read( &sizeOfArray, sizeof( uint32 ) );
+        readWhole( &sizeOfArray, sizeof( uint32 ), "its entry count" );
+        if( sizeOfArray > left() / ( sizeof( Hash ) + sizeof( uint32 ) ) )
+        {
+            refuse( "its entry count " + StringConverter::toString( sizeOfArray ) + " exceeds what its " +
+                    StringConverter::toString( left() ) + " bytes hold" );
+        }
 
-        // loop the array and load it
-
+        MicrocodeMap loaded;
         for( uint32 i = 0; i < sizeOfArray; i++ )
         {
             Hash shaderHash;
-            // loads the hash of the shader
-            stream->read( &shaderHash, sizeof( Hash ) );
+            readWhole( &shaderHash, sizeof( Hash ), "an entry's hash" );
 
-            // loads the microcode
             uint32 microcodeLength = 0;
-            stream->read( &microcodeLength, sizeof( uint32 ) );
+            readWhole( &microcodeLength, sizeof( uint32 ), "an entry's length" );
+            if( microcodeLength > left() )
+            {
+                refuse( "entry " + StringConverter::toString( i ) + "'s length " +
+                        StringConverter::toString( microcodeLength ) + " exceeds the " +
+                        StringConverter::toString( left() ) + " bytes left" );
+            }
 
             Microcode microcodeOfShader( OGRE_NEW MemoryDataStream( microcodeLength ) );
             microcodeOfShader->seek( 0 );
-            stream->read( microcodeOfShader->getPtr(), microcodeLength );
+            readWhole( microcodeOfShader->getPtr(), microcodeLength, "an entry's microcode" );
 
-            mMicrocodeCache.emplace( shaderHash, microcodeOfShader );
+            loaded.emplace( shaderHash, microcodeOfShader );
         }
+
+        ScopedLock lock( mMicrocodeCacheMutex );
+        mMicrocodeCache.swap( loaded );
+        mJahUsedMicrocode.clear();  // (Jahshaka) F10: a loaded map is unused until hit
 
         // if cache is not modified, mark it as clean.
         mCacheDirty = false;
