@@ -2091,6 +2091,23 @@ namespace Ogre
             }
             share->building = true;
         }
+        // (Jahshaka, SHADER-SYSTEM-1 batch 2's final read R3) THE CLAIM's EXIT GUARD: a throw between the claim above
+        // and the create's end (createVulkanHandles refuses a root layout the global binding table cannot hold) gives
+        // the claim back, so the next create of the same content builds - and meets the same refusal - instead of
+        // waiting at the wait above for a build nobody runs. The entry stays (a waiter holds its node).
+        struct ShareClaim
+        {
+            VulkanRenderSystem *rs;
+            JahComputeShare *share;
+            ~ShareClaim()
+            {
+                if( !share )
+                    return;
+                std::lock_guard<std::mutex> lock( rs->mJahComputeShareMutex );
+                share->building = false;
+                rs->mJahComputeShareBuilt.notify_all();
+            }
+        } claim = { this, share };
 
         computeInfo.layout = rootLayout->createVulkanHandles();
 
@@ -2110,6 +2127,7 @@ namespace Ogre
             // The create is over, made or failed: a waiter takes the pipeline, or makes it itself.
             std::lock_guard<std::mutex> lock( mJahComputeShareMutex );
             share->building = false;
+            claim.share = 0;  // given back here, under the lock
             if( result == VK_SUCCESS )
             {
                 share->pipeline = vulkanPso;
