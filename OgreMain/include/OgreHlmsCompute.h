@@ -145,19 +145,28 @@ namespace Ogre
             uint32 threadsPerGroup[3];
             uint32 numThreadGroups[3];
             vector<JahFileHash>::type files;
+            /// (SHADER-SYSTEM-1 7.7) THE READ SET's names, sorted: the properties the parse read before writing
+            /// them (Hlms::JahReadLog); the input key holds their values. A launch's lookup keys a job over them.
+            vector<uint32>::type readNames;
+            /// (7.7) THE COUNTS THE JOB OWNS: bit i (threads per group x, y, z, then thread groups x, y, z) set = the
+            /// parse never read nor wrote that count - a pipeline's input, not the parse's: a hit takes the JOB's
+            /// value (the IBL's mips share one parse, each dispatches its own groups); clear = the parse's, the
+            /// record's value.
+            uint8 jobCounts;
             JahCodeRecord();
         };
         typedef std::shared_ptr<const JahCodeRecord> JahCodeRecordPtr;
         /// What a compute template's parse READS, handed to msJahComputeKeyHook: the template's bytes, every piece
-        /// file's (name, bytes) in the job's order, the job's C++ pieces, the properties AFTER the render system's
-        /// set-up (what the parse starts from) and the root layout's bytes (two jobs of equal text whose slots differ
-        /// in type need two programs: the start preflight's F2).
+        /// file's (name, bytes) in the job's order, the job's C++ pieces, THE READ SET - each property the parse
+        /// read, with its value where the parse starts (after the render system's set-up) or absent (SHADER-SYSTEM-1
+        /// 7.7: a property the parse never reads is no input) - and the root layout's bytes (two jobs of equal text
+        /// whose slots differ in type need two programs: the start preflight's F2).
         struct JahKeyInputs
         {
             const String                                            *templateText;
             const vector<std::pair<String, const String *> >::type *pieceFiles;
             const PiecesMap                                         *cppPieces;
-            const HlmsPropertyVec                                   *properties;
+            const JahPropertyReads                                  *reads;
             const String                                            *rootLayout;
         };
         /** THE KEY HOOK (upstream's custom-hook pattern, as msJahDispatchHook): the host's content key of the inputs.
@@ -212,9 +221,24 @@ namespace Ogre
         /// A file's bytes, through the memo.
         const String &jahFileText( const String &filename );
         void jahGatherInputs( HlmsComputeJob *job, JahParseInputs &out );
-        /// The input key of `in` under `properties` (mT[tid]'s, after jahSetRsProperties). False with no hook.
-        bool jahInputKey( const JahParseInputs &in, const PiecesMap &cppPieces, const HlmsPropertyVec &properties,
+        /// The input key of `in` over a read set's values. False with no hook.
+        bool jahInputKey( const JahParseInputs &in, const PiecesMap &cppPieces, const JahPropertyReads &reads,
                           Hash &outKey ) const;
+        /// (SHADER-SYSTEM-1 7.7) THE READ SETS each template's parses recorded, by its file name (sourceFilename):
+        /// usually one, a few for a template whose reads branch. Filed where a parse ran - the main thread or a
+        /// service thread (compileAsync) - and read by the main thread's lookups: under mMutex.
+        std::map<String, vector<vector<uint32>::type>::type> mJahReadSets;
+        void jahFileReadSet( const String &sourceFilename, const vector<uint32>::type &names );
+        /// THE LOOKUP BEFORE THE PARSE: for each read set known for the job's template, the key over the job's
+        /// values of that set (`properties`: mT[tid]'s, after jahSetRsProperties) and its hit (jahHit). Null: no
+        /// known set hits, the template is parsed.
+        const JahCodeRecord *jahLookup( const JahParseInputs &in, const PiecesMap &cppPieces,
+                                        const HlmsPropertyVec &properties, GpuProgramPtr &outProgram, bool join );
+        /// A hit's six counts: the record's, or - for a count the job owns (jobCounts) - slot `tid`'s start value.
+        void jahHitCounts( const JahCodeRecord &r, size_t tid, uint32 threadsPerGroup[3],
+                           uint32 numThreadGroups[3] ) const;
+        /// The bits of the counts a recorded parse never touched (JahCodeRecord::jobCounts).
+        static uint8 jahJobCounts( const JahReadLog &log );
         /// THE HIT: the record filed under `inputKey`, built with this root layout on this kind of API, whose program
         /// is compiled; null = a miss. `join`: a record whose code job is in flight waits for that job (the frame's
         /// synchronous build: compileShader) instead of missing; a deferred dispatch's question never waits.
@@ -239,6 +263,9 @@ namespace Ogre
             A record already filed under its key is skipped; with no service running the records are filed and their
             code compiles at the first parse that needs it. Main thread. */
         void jahPrewarmCode( vector<JahCodeRecord>::type &records );
+        /// (7.7) The PSO the job's dispatch binds (its permutation's entry), or null: read from msJahDispatchHook, it
+        /// is what that dispatch carries (its group counts).
+        const HlmsComputePso *getJahBoundPso( const HlmsComputeJob *job ) const;
         uint64 getJahParsedInFrame() const { return mJahParsedInFrame; }
         uint64 getJahPsoInFrame() const { return mJahPsoInFrame; }
         uint64 getJahDestroyWaits() const { return mJahDestroyWaits; }

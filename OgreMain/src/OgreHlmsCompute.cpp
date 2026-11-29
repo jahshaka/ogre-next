@@ -124,7 +124,8 @@ namespace Ogre
         explicitApi( false ),
         arrayBindings( false ),
         indirect( false ),
-        jobSized( false )
+        jobSized( false ),
+        jobCounts( 0u )
     {
         inputKey[0] = inputKey[1] = programKey[0] = programKey[1] = 0u;
         for( size_t i = 0u; i < 3u; ++i )
@@ -217,13 +218,109 @@ namespace Ogre
     }
     //-----------------------------------------------------------------------------------
     bool HlmsCompute::jahInputKey( const JahParseInputs &in, const PiecesMap &cppPieces,
-                                   const HlmsPropertyVec &properties, Hash &outKey ) const
+                                   const JahPropertyReads &reads, Hash &outKey ) const
     {
         if( !msJahComputeKeyHook )
             return false;
-        const JahKeyInputs keyIn = { in.templateText, &in.pieceFiles, &cppPieces, &properties, &in.rootLayout };
+        const JahKeyInputs keyIn = { in.templateText, &in.pieceFiles, &cppPieces, &reads, &in.rootLayout };
         msJahComputeKeyHook( keyIn, outKey.hashVal );
         return true;
+    }
+    //-----------------------------------------------------------------------------------
+    // (Jahshaka, SHADER-SYSTEM-1 7.7) A slot's recording for the length of a scope (an exception included).
+    struct JahRecording
+    {
+        Hlms::JahReadLog *&slot;
+        JahRecording( Hlms::JahReadLog *&s, Hlms::JahReadLog *log ) : slot( s ) { slot = log; }
+        ~JahRecording() { slot = 0; }
+    };
+    static void jahNames( const Hlms::JahPropertyReads &reads, vector<uint32>::type &out )
+    {
+        out.clear();
+        for( const Hlms::JahPropertyRead &r : reads )
+            out.push_back( r.name );
+    }
+    //-----------------------------------------------------------------------------------
+    // (7.7) The six counts in JahCodeRecord::jobCounts' bit order.
+    static const IdString *jahCount( size_t i )
+    {
+        static const IdString *const counts[6] = {
+            &ComputeProperty::ThreadsPerGroupX, &ComputeProperty::ThreadsPerGroupY, &ComputeProperty::ThreadsPerGroupZ,
+            &ComputeProperty::NumThreadGroupsX, &ComputeProperty::NumThreadGroupsY, &ComputeProperty::NumThreadGroupsZ
+        };
+        return counts[i];
+    }
+    uint8 HlmsCompute::jahJobCounts( const JahReadLog &log )
+    {
+        uint8 bits = 0u;
+        for( size_t i = 0u; i < 6u; ++i )
+        {
+            if( !log.touched( jahCount( i )->getU32Value() ) )
+                bits = static_cast<uint8>( bits | ( 1u << i ) );
+        }
+        return bits;
+    }
+    void HlmsCompute::jahHitCounts( const JahCodeRecord &r, const size_t tid, uint32 threadsPerGroup[3],
+                                    uint32 numThreadGroups[3] ) const
+    {
+        for( size_t i = 0u; i < 3u; ++i )
+        {
+            threadsPerGroup[i] = ( r.jobCounts & ( 1u << i ) )
+                                     ? static_cast<uint32>( getProperty( tid, *jahCount( i ) ) )
+                                     : r.threadsPerGroup[i];
+            numThreadGroups[i] = ( r.jobCounts & ( 1u << ( i + 3u ) ) )
+                                     ? static_cast<uint32>( getProperty( tid, *jahCount( i + 3u ) ) )
+                                     : r.numThreadGroups[i];
+        }
+    }
+    //-----------------------------------------------------------------------------------
+    const HlmsComputePso *HlmsCompute::getJahBoundPso( const HlmsComputeJob *job ) const
+    {
+        return job->mPsoCacheHash < mComputeShaderCache.size() ? &mComputeShaderCache[job->mPsoCacheHash].pso : 0;
+    }
+    //-----------------------------------------------------------------------------------
+    void HlmsCompute::jahFileReadSet( const String &sourceFilename, const vector<uint32>::type &names )
+    {
+        ScopedLock lock( mMutex );
+        vector<vector<uint32>::type>::type &sets = mJahReadSets[sourceFilename];
+        if( std::find( sets.begin(), sets.end(), names ) == sets.end() )
+            sets.push_back( names );
+    }
+    //-----------------------------------------------------------------------------------
+    const HlmsCompute::JahCodeRecord *HlmsCompute::jahLookup( const JahParseInputs &in, const PiecesMap &cppPieces,
+                                                             const HlmsPropertyVec &properties,
+                                                             GpuProgramPtr &outProgram, const bool join )
+    {
+        if( !msJahComputeKeyHook )
+            return 0;
+        vector<vector<uint32>::type>::type sets;
+        {
+            ScopedLock lock( mMutex );
+            std::map<String, vector<vector<uint32>::type>::type>::const_iterator it =
+                mJahReadSets.find( in.sourceFilename );
+            if( it == mJahReadSets.end() )
+                return 0;
+            sets = it->second;
+        }
+        JahPropertyReads values;
+        for( const vector<uint32>::type &names : sets )
+        {
+            // The job's values of THIS set: each name's value where the parse would start, or absent.
+            values.clear();
+            for( const uint32 name : names )
+            {
+                HlmsPropertyVec::const_iterator p =
+                    std::find_if( properties.begin(), properties.end(),
+                                  [name]( const HlmsProperty &q ) { return q.keyName.getU32Value() == name; } );
+                const JahPropertyRead r = { name, p != properties.end() ? p->value : 0, p != properties.end() };
+                values.push_back( r );
+            }
+            Hash key;
+            jahInputKey( in, cppPieces, values, key );
+            if( const JahCodeRecord *hit = jahHit( key, in.rootLayout, outProgram, join ) )
+                return hit;
+        }
+        return 0;
     }
     //-----------------------------------------------------------------------------------
     void HlmsCompute::jahProgramKey( const String &source, const String &rootLayout, const bool explicitApi,
@@ -340,22 +437,16 @@ namespace Ogre
         JahParseInputs inputs;
         jahGatherInputs( job, inputs );
 
-        // (Jahshaka) THE HIT BEFORE THE PARSE: a record filed under the content key of exactly these inputs, whose
-        // code is compiled, gives the program and the parse's outputs; the template is not parsed.
-        Hash inputKey;
-        const bool bKeyed = jahInputKey( inputs, job->mPieces, mT[kNoTid].setProperties, inputKey );
-        const JahCodeRecord *hit = bKeyed ? jahHit( inputKey, inputs.rootLayout, shader, true ) : 0;
+        // (Jahshaka) THE HIT BEFORE THE PARSE: a record filed under the content key of these inputs over one of
+        // the template's known read sets, whose code is compiled, gives the program and the parse's outputs; the
+        // template is not parsed (SHADER-SYSTEM-1 7.7: a property the template never reads moves nothing).
+        const bool bKeyed = msJahComputeKeyHook != 0;
+        const JahCodeRecord *hit = jahLookup( inputs, job->mPieces, mT[kNoTid].setProperties, shader, true );
 
         uint32 threadsPerGroup[3];
         uint32 numThreadGroups[3];
         if( hit )
-        {
-            for( size_t i = 0u; i < 3u; ++i )
-            {
-                threadsPerGroup[i] = hit->threadsPerGroup[i];
-                numThreadGroups[i] = hit->numThreadGroups[i];
-            }
-        }
+            jahHitCounts( *hit, kNoTid, threadsPerGroup, numThreadGroups );  // a count the job owns is its own
         else
         {
             ++mJahParsedInFrame;
@@ -367,6 +458,11 @@ namespace Ogre
                     "HlmsCompute: job '" + job->getNameStr() + "' parsed its template in the frame (" +
                     StringConverter::toString( mJahParsedInFrame ) + " this run)" );
             }
+
+            // (Jahshaka, 7.7) THE READ SET: recorded from here (the start: the job's and the render system's
+            // properties) through the C++ reads after the parse; the debug dump below is not a read of the parse.
+            JahReadLog readLog;
+            JahRecording recording( mT[kNoTid].jahReads, bKeyed ? &readLog : 0 );
 
             // Piece files
             StringVector pieceTexts;
@@ -481,6 +577,10 @@ namespace Ogre
                 }
             }
 
+            const bool bArrayBindings = getProperty( kNoTid, "uses_array_bindings" ) != 0;
+            // (7.7) THE WINDOW CLOSES before the counts: a count is the pipeline's input, the parse's only when the
+            // parse read or wrote it (jobCounts).
+            mT[kNoTid].jahReads = 0;
             threadsPerGroup[0] = (uint32)( getProperty( kNoTid, ComputeProperty::ThreadsPerGroupX ) );
             threadsPerGroup[1] = (uint32)( getProperty( kNoTid, ComputeProperty::ThreadsPerGroupY ) );
             threadsPerGroup[2] = (uint32)( getProperty( kNoTid, ComputeProperty::ThreadsPerGroupZ ) );
@@ -492,6 +592,12 @@ namespace Ogre
             if( bKeyed && shader )
             {
                 std::shared_ptr<JahCodeRecord> record = std::make_shared<JahCodeRecord>();
+                record->arrayBindings = bArrayBindings;
+                record->jobCounts = jahJobCounts( readLog );
+                Hash inputKey;
+                jahInputKey( inputs, job->mPieces, readLog.reads, inputKey );
+                jahNames( readLog.reads, record->readNames );
+                jahFileReadSet( inputs.sourceFilename, record->readNames );
                 record->inputKey[0] = inputKey.hashVal[0];
                 record->inputKey[1] = inputKey.hashVal[1];
                 record->programKey[0] = hashVal.hashVal[0];
@@ -501,7 +607,6 @@ namespace Ogre
                 record->source = outString;
                 record->rootLayout = inputs.rootLayout;
                 record->explicitApi = bExplicitApi;
-                record->arrayBindings = getProperty( kNoTid, "uses_array_bindings" ) != 0;
                 record->indirect = job->mIndirectDispatchBuffer != 0;
                 record->jobSized = !job->getInformHlmsOfTextureSize();
                 for( size_t i = 0u; i < 3u; ++i )
@@ -713,16 +818,24 @@ namespace Ogre
         bool            mIndirect;
         bool            mJobSized;  ///< (BUGS-6) the job carries its group counts to the dispatch
         String          mJobName;
-        /// (Jahshaka) the record this build files at its publish: the input key (when a key hook is set), the
-        /// files the parse read with their bytes' hashes, and - from run() - the generated source and its key.
+        /// (Jahshaka) the record this build files at its publish (when a key hook is set): the files the parse read
+        /// with their bytes' hashes, and - from run() - the read set (7.7: its input key is taken at the publish,
+        /// on the main thread), the generated source and its key.
         bool                      mKeyed;
-        Hash                      mInputKey;
+        vector<String>::type      mPieceNames;  ///< the piece files' names, mPieceTexts' order
         String                    mRootLayoutBytes;
         vector<JahFileHash>::type mFiles;
+        JahPropertyReads          mReads;
+        uint8                     mJobCounts;
         String                    mGenerated;
         Hash                      mProgramKey;
         bool                      mExplicitApi;
         bool                      mArrayBindings;
+        /// (7.7) THE HIT AT THE REQUEST: a record of the job's inputs over a known read set, its program compiled
+        /// (mShader, set then): run() builds the pipeline from it with no parse, and nothing is filed.
+        bool   mHit;
+        uint32 mHitThreadsPerGroup[3];
+        uint32 mHitNumThreadGroups[3];
 
         // ---- results ----
         GpuProgramPtr                        mShader;
@@ -736,8 +849,12 @@ namespace Ogre
             mIndirect( false ),
             mJobSized( false ),
             mKeyed( false ),
+            mJobCounts( 0u ),
             mExplicitApi( false ),
-            mArrayBindings( false )
+            mArrayBindings( false ),
+            mHit( false ),
+            mHitThreadsPerGroup{},
+            mHitNumThreadGroups{}
         {
             memset( &mRootLayout, 0, sizeof( mRootLayout ) );
             mPso.initialize();
@@ -824,23 +941,33 @@ namespace Ogre
             request->mPieces = job->mPieces;
             request->mSourceFilename = job->mSourceFilename;
             request->mJobName = job->getNameStr();
-            // (Jahshaka) the texts through the memo, the root layout as compileShader hashes it, and the input key
-            // over the properties the parse starts from (the main thread's slot as scratch: compileShader sets it
-            // afresh).
+            // (Jahshaka) the texts through the memo, the root layout as compileShader hashes it, and the lookup
+            // over the template's known read sets, from the properties the parse starts from (the main thread's
+            // slot as scratch: compileShader sets it afresh).
             JahParseInputs inputs;
             jahGatherInputs( job, inputs );
             request->mSource = *inputs.templateText;
             for( const std::pair<String, const String *> &piece : inputs.pieceFiles )
+            {
+                request->mPieceNames.push_back( piece.first );
                 request->mPieceTexts.push_back( *piece.second );
+            }
             request->mRootLayout.mCompute = true;
             job->setupRootLayout( request->mRootLayout );
             request->mIndirect = job->mIndirectDispatchBuffer != 0;
             request->mJobSized = !job->getInformHlmsOfTextureSize();
             mT[kNoTid].setProperties = job->mSetProperties;
             jahSetRsProperties( kNoTid );
-            request->mKeyed =
-                jahInputKey( inputs, job->mPieces, mT[kNoTid].setProperties, request->mInputKey );
-            if( request->mKeyed )
+            request->mKeyed = msJahComputeKeyHook != 0;
+            GpuProgramPtr program;
+            if( const JahCodeRecord *hit =
+                    jahLookup( inputs, job->mPieces, mT[kNoTid].setProperties, program, false ) )
+            {
+                request->mHit = true;
+                request->mShader = program;
+                jahHitCounts( *hit, kNoTid, request->mHitThreadsPerGroup, request->mHitNumThreadGroups );
+            }
+            else if( request->mKeyed )
             {
                 request->mRootLayoutBytes = inputs.rootLayout;
                 JahFileHash file;
@@ -896,6 +1023,33 @@ namespace Ogre
     //-----------------------------------------------------------------------------------
     void HlmsCompute::compileAsync( AsyncComputeJob &request, const size_t tid )
     {
+        HlmsComputePso &pso = request.mPso;
+        // The tail of both paths: the counts checked, the driver's pipeline made.
+        const auto finish = [&]()
+        {
+            if( pso.mThreadsPerGroup[0] * pso.mThreadsPerGroup[1] * pso.mThreadsPerGroup[2] == 0u ||
+                ( !request.mIndirect && !request.mJobSized &&
+                  pso.mNumThreadGroups[0] * pso.mNumThreadGroups[1] * pso.mNumThreadGroups[2] == 0u ) )
+            {
+                OGRE_EXCEPT( Exception::ERR_INVALIDPARAMS,
+                             request.mJobName + ": threads_per_group / num_thread_groups not set",
+                             "HlmsCompute::compileAsync" );
+            }
+            mRenderSystem->_hlmsComputePipelineStateObjectCreated( &pso );
+        };
+        if( request.mHit )
+        {
+            // (Jahshaka, 7.7) THE HIT AT THE REQUEST: the code is known and compiled - the pipeline only, no parse.
+            pso.computeShader = request.mShader;
+            for( size_t i = 0u; i < 3u; ++i )
+            {
+                pso.mThreadsPerGroup[i] = request.mHitThreadsPerGroup[i];
+                pso.mNumThreadGroups[i] = request.mHitNumThreadGroups[i];
+            }
+            finish();
+            return;
+        }
+
         // compileShader, step for step, on slot `tid` and from the request's snapshot.
         mT[tid].setProperties = request.mJobProperties;
         jahSetRsProperties( tid );
@@ -906,6 +1060,10 @@ namespace Ogre
         // the frame.
         if( !HlmsAsyncCompiler::isServiceThread() )
             ++mJahParsedInFrame;
+
+        // (Jahshaka, 7.7) THE READ SET, recorded on THIS slot (a service thread's): compileShader's window.
+        JahReadLog readLog;
+        JahRecording recording( mT[tid].jahReads, request.mKeyed ? &readLog : 0 );
 
         processPieceTexts( request.mPieceTexts, tid );
 
@@ -1006,29 +1164,30 @@ namespace Ogre
             }
         }
 
-        HlmsComputePso &pso = request.mPso;
         pso.computeShader = request.mShader;
         // (Jahshaka) NO computeParams HERE: the program may be SHARED (mCompiledShaderCache, above) with
         // another service thread, and HighLevelGpuProgram::createParameters builds its definitions lazily
         // without a lock (OGRE_LOCK_AUTO_MUTEX is a no-op at OGRE_THREAD_SUPPORT 0) - two workers built one
         // program's definitions at once into one object, doubled, and a dispatch read past its parameters.
         // asyncComputePublished makes them on the main thread.
+        mT[tid].jahReads = 0;  // (7.7) the window closes before the counts (compileShader's note)
         pso.mThreadsPerGroup[0] = (uint32)( getProperty( tid, ComputeProperty::ThreadsPerGroupX ) );
         pso.mThreadsPerGroup[1] = (uint32)( getProperty( tid, ComputeProperty::ThreadsPerGroupY ) );
         pso.mThreadsPerGroup[2] = (uint32)( getProperty( tid, ComputeProperty::ThreadsPerGroupZ ) );
         pso.mNumThreadGroups[0] = (uint32)( getProperty( tid, ComputeProperty::NumThreadGroupsX ) );
         pso.mNumThreadGroups[1] = (uint32)( getProperty( tid, ComputeProperty::NumThreadGroupsY ) );
         pso.mNumThreadGroups[2] = (uint32)( getProperty( tid, ComputeProperty::NumThreadGroupsZ ) );
-        if( pso.mThreadsPerGroup[0] * pso.mThreadsPerGroup[1] * pso.mThreadsPerGroup[2] == 0u ||
-            ( !request.mIndirect && !request.mJobSized &&
-              pso.mNumThreadGroups[0] * pso.mNumThreadGroups[1] * pso.mNumThreadGroups[2] == 0u ) )
+        if( request.mKeyed )
         {
-            OGRE_EXCEPT( Exception::ERR_INVALIDPARAMS,
-                         request.mJobName + ": threads_per_group / num_thread_groups not set",
-                         "HlmsCompute::compileAsync" );
+            // (7.7) the read set, filed where the parse ran (the main thread's next lookup reads it); its input
+            // key is taken at the publish
+            request.mReads = readLog.reads;
+            request.mJobCounts = jahJobCounts( readLog );
+            vector<uint32>::type names;
+            jahNames( readLog.reads, names );
+            jahFileReadSet( request.mSourceFilename + mShaderFileExt, names );
         }
-
-        mRenderSystem->_hlmsComputePipelineStateObjectCreated( &pso );
+        finish();
     }
     //-----------------------------------------------------------------------------------
     void HlmsCompute::asyncComputePublished( AsyncComputeJob &request )
@@ -1075,12 +1234,21 @@ namespace Ogre
         ShaderParams *shaderParams = job->_getShaderParams( "default" );
         ShaderParams *profileParams = job->_getShaderParams( mShaderProfile );
 
-        // (Jahshaka) THE RECORD of what the request built, under the key of what its parse read.
-        if( request.mKeyed )
+        // (Jahshaka) THE RECORD of what the request built, under the key of what its parse read (a hit at the
+        // request built from a record: nothing new to file).
+        JahParseInputs inputs;
+        inputs.templateText = &request.mSource;
+        for( size_t i = 0u; i < request.mPieceNames.size(); ++i )
+            inputs.pieceFiles.push_back( { request.mPieceNames[i], &request.mPieceTexts[i] } );
+        inputs.rootLayout = request.mRootLayoutBytes;
+        Hash inputKey;
+        if( request.mKeyed && !request.mHit && jahInputKey( inputs, request.mPieces, request.mReads, inputKey ) )
         {
             std::shared_ptr<JahCodeRecord> record = std::make_shared<JahCodeRecord>();
-            record->inputKey[0] = request.mInputKey.hashVal[0];
-            record->inputKey[1] = request.mInputKey.hashVal[1];
+            jahNames( request.mReads, record->readNames );
+            record->jobCounts = request.mJobCounts;
+            record->inputKey[0] = inputKey.hashVal[0];
+            record->inputKey[1] = inputKey.hashVal[1];
             record->programKey[0] = request.mProgramKey.hashVal[0];
             record->programKey[1] = request.mProgramKey.hashVal[1];
             record->name = request.mJobName;
@@ -1273,6 +1441,8 @@ namespace Ogre
             JahCodeRecordPtr record = std::make_shared<const JahCodeRecord>( std::move( in ) );
             mJahRecords[key] = record;
             ++mJahRecordGeneration;
+            // (7.7) its read set joins the template's: this launch's lookups key a job over it
+            jahFileReadSet( record->sourceFilename, record->readNames );
             if( compiler && compiler->isRunning() )
             {
                 uint32 counter;
@@ -1495,6 +1665,24 @@ namespace Ogre
         csParams->_updateAutoParams( mAutoParamDataSource, GPV_ALL );
         mRenderSystem->bindGpuProgramParameters( GPT_COMPUTE_PROGRAM, csParams, GPV_ALL );
 
+        // JAHSHAKA fork (BUGS-6): a job not told its sizes is sized here, from its own counts
+        // (its permutation carries none: HlmsComputeJob::setInformHlmsOfTextureSize). The cache
+        // entry is this job's alone (ComputePsoCache compares the job), so it is written in place -
+        // before the dispatch hook (7.7: the hook sees the counts this dispatch carries).
+        if( !job->mIndirectDispatchBuffer && !job->getInformHlmsOfTextureSize() )
+        {
+            for( size_t i = 0u; i < 3u; ++i )
+                psoCache.pso.mNumThreadGroups[i] = job->mNumThreadGroups[i];
+            if( psoCache.pso.mNumThreadGroups[0] * psoCache.pso.mNumThreadGroups[1] *
+                    psoCache.pso.mNumThreadGroups[2] ==
+                0u )
+            {
+                OGRE_EXCEPT( Exception::ERR_INVALIDPARAMS,
+                             job->getNameStr() + ": num_thread_groups not set (the job sizes its "
+                                                 "own dispatch: setInformHlmsOfTextureSize)",
+                             "HlmsCompute::dispatch" );
+            }
+        }
         // Jahshaka fork 1bccc3f93+a98e2b0af (was 0032): a job that has been given an indirect buffer is sized by
         // the GPU, not by mNumThreadGroups.
         if( msJahDispatchHook )
@@ -1506,26 +1694,7 @@ namespace Ogre
                                               job->mIndirectDispatchBarrier );
         }
         else
-        {
-            // JAHSHAKA fork (BUGS-6): a job not told its sizes is sized here, from its own counts
-            // (its permutation carries none: HlmsComputeJob::setInformHlmsOfTextureSize). The cache
-            // entry is this job's alone (ComputePsoCache compares the job), so it is written in place.
-            if( !job->getInformHlmsOfTextureSize() )
-            {
-                for( size_t i = 0u; i < 3u; ++i )
-                    psoCache.pso.mNumThreadGroups[i] = job->mNumThreadGroups[i];
-                if( psoCache.pso.mNumThreadGroups[0] * psoCache.pso.mNumThreadGroups[1] *
-                        psoCache.pso.mNumThreadGroups[2] ==
-                    0u )
-                {
-                    OGRE_EXCEPT( Exception::ERR_INVALIDPARAMS,
-                                 job->getNameStr() + ": num_thread_groups not set (the job sizes its "
-                                                     "own dispatch: setInformHlmsOfTextureSize)",
-                                 "HlmsCompute::dispatch" );
-                }
-            }
             mRenderSystem->_dispatch( psoCache.pso );
-        }
     }
     //----------------------------------------------------------------------------------
     HlmsDatablock *HlmsCompute::createDatablockImpl( IdString datablockName,
