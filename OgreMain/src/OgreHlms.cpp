@@ -589,8 +589,37 @@ namespace Ogre
         return retVal;
     }
     //-----------------------------------------------------------------------------------
+    // (Jahshaka, SHADER-SYSTEM-1 7.7) THE READ SET's RECORDING: a name's first touch decides - a read before any
+    // write is an input (its start value, or absent), a write before any read makes it the parse's own.
+    bool Hlms::JahReadLog::touched( uint32 name ) const
+    {
+        const JahPropertyReads::const_iterator r =
+            std::lower_bound( reads.begin(), reads.end(), name,
+                              []( const JahPropertyRead &a, uint32 n ) { return a.name < n; } );
+        return ( r != reads.end() && r->name == name ) ||
+               std::binary_search( written.begin(), written.end(), name );
+    }
+    static void jahLogWrite( Hlms::JahReadLog *log, IdString key )
+    {
+        const uint32 name = key.getU32Value();
+        if( !log || log->touched( name ) )
+            return;
+        log->written.insert( std::lower_bound( log->written.begin(), log->written.end(), name ), name );
+    }
+    static void jahLogRead( Hlms::JahReadLog *log, IdString key, bool present, int32 value )
+    {
+        if( !log || log->touched( key.getU32Value() ) )
+            return;
+        const Hlms::JahPropertyRead r = { key.getU32Value(), present ? value : 0, present };
+        log->reads.insert( std::lower_bound( log->reads.begin(), log->reads.end(), r,
+                                             []( const Hlms::JahPropertyRead &a, const Hlms::JahPropertyRead &b )
+                                             { return a.name < b.name; } ),
+                           r );
+    }
+    //-----------------------------------------------------------------------------------
     void Hlms::setProperty( size_t tid, IdString key, int32 value )
     {
+        jahLogWrite( mT[tid].jahReads, key );
         HlmsProperty p( key, value );
         HlmsPropertyVec::iterator it = std::lower_bound(
             mT[tid].setProperties.begin(), mT[tid].setProperties.end(), p, OrderPropertyByIdString );
@@ -605,14 +634,17 @@ namespace Ogre
         HlmsProperty p( key, 0 );
         HlmsPropertyVec::const_iterator it = std::lower_bound(
             mT[tid].setProperties.begin(), mT[tid].setProperties.end(), p, OrderPropertyByIdString );
-        if( it != mT[tid].setProperties.end() && it->keyName == p.keyName )
+        const bool present = it != mT[tid].setProperties.end() && it->keyName == p.keyName;
+        if( present )
             defaultVal = it->value;
+        jahLogRead( mT[tid].jahReads, key, present, defaultVal );
 
         return defaultVal;
     }
     //-----------------------------------------------------------------------------------
     void Hlms::unsetProperty( size_t tid, IdString key )
     {
+        jahLogWrite( mT[tid].jahReads, key );
         HlmsProperty p( key, 0 );
         HlmsPropertyVec::iterator it = std::lower_bound(
             mT[tid].setProperties.begin(), mT[tid].setProperties.end(), p, OrderPropertyByIdString );

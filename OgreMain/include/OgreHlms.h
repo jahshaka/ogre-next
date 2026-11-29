@@ -160,6 +160,26 @@ namespace Ogre
         /// HlmsAsyncCompiler::kMaxThreads + 1 (the main thread's slot).
         static constexpr size_t kNumAsyncTids = 9u;
 
+        /** THE READ SET (Jahshaka fork, SHADER-SYSTEM-1 stage 7.7): what a template parse READ of its slot's
+            properties - each name's FIRST read, with the value it had when the parse began, or ABSENT (every read
+            then got its caller's default: a property set to that default is another input). A name the parse
+            WROTE before reading it is not an input and is not recorded. Names are IdString hashes, sorted. */
+        struct JahPropertyRead
+        {
+            uint32 name;
+            int32  value;    ///< its value at the parse's start (0 when absent)
+            bool   present;  ///< false: absent at the start
+        };
+        typedef vector<JahPropertyRead>::type JahPropertyReads;
+        /// A slot's recording while ThreadData::jahReads points at it (one slot is one thread's: no lock).
+        struct JahReadLog
+        {
+            JahPropertyReads     reads;    ///< sorted by name
+            vector<uint32>::type written;  ///< sorted: names written before any read
+            /// Read or written by the recorded parse.
+            bool touched( uint32 name ) const;
+        };
+
 #ifdef OGRE_SHADER_THREADING_BACKWARDS_COMPATIBLE_API
 #    ifdef OGRE_SHADER_THREADING_USE_TLS
 #        ifdef OGRE_GCC_VISIBILITY
@@ -293,6 +313,10 @@ namespace Ogre
             /// registering them (HighLevelGpuProgramManager::createProgramDetached); the job
             /// takes them and the main thread registers them when it publishes.
             vector<HighLevelGpuProgramPtr>::type asyncPrograms;
+
+            /// (Jahshaka, SHADER-SYSTEM-1 7.7) set for a compute parse's window: getProperty logs the slot's
+            /// first reads into it, setProperty / unsetProperty the writes before them. Null: off.
+            JahReadLog *jahReads = nullptr;
 
             // Prevent false cache sharing
             uint8_t padding[64];
