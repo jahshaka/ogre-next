@@ -119,16 +119,30 @@ namespace Ogre
         std::unique_lock<std::mutex> lock( mMutex );
         while( true )
         {
-            mWorkCv.wait( lock, [this] { return mStop || !mQueue.empty() || !mJahAheadQueue.empty(); } );
+            mWorkCv.wait( lock, [this] {
+                return mStop || !mQueue.empty() || !mJahAheadQueue.empty() || jahReplayTakeable();
+            } );
             if( mStop )
                 break;
 
-            // (Jahshaka) THE FRAME's OWN QUEUE FIRST; the ahead class only when it is empty
+            // (Jahshaka) THE FRAME's OWN QUEUE FIRST; the ahead class only when it is empty; the REPLAY class last,
+            // under its budget (SHADER-SYSTEM-1 7.5)
             HlmsAsyncJob *job;
+            bool tookReplay = false;
             if( !mQueue.empty() )
             {
                 job = mQueue.front();
                 mQueue.pop_front();
+            }
+            else if( mJahAheadQueue.empty() )
+            {
+                job = mJahReplayQueue.front();
+                mJahReplayQueue.pop_front();
+                tookReplay = true;
+                ++mJahReplayRunning;
+                if( mJahReplayRunning > mJahReplayRunningMax.load( std::memory_order_relaxed ) )
+                    mJahReplayRunningMax.store( mJahReplayRunning, std::memory_order_relaxed );
+                mJahReplayNextAt = mJahPublishes + mJahReplayHoldFrames.load( std::memory_order_relaxed );
             }
             else
             {
@@ -151,6 +165,11 @@ namespace Ogre
 
             lock.lock();
             mRunning[threadIdx] = 0;
+            if( tookReplay )
+            {
+                --mJahReplayRunning;
+                mWorkCv.notify_one();  // the budget is free again: a thread waiting on the REPLAY queue may take one
+            }
             mFinished.push_back( job );
             mNumCompleted.fetch_add( 1u, std::memory_order_relaxed );
             if( job->mFailed )
@@ -199,9 +218,12 @@ namespace Ogre
             std::lock_guard<std::mutex> lock( mMutex );
             dropped.insert( dropped.end(), mQueue.begin(), mQueue.end() );
             dropped.insert( dropped.end(), mJahAheadQueue.begin(), mJahAheadQueue.end() );
+            dropped.insert( dropped.end(), mJahReplayQueue.begin(), mJahReplayQueue.end() );
             dropped.insert( dropped.end(), mFinished.begin(), mFinished.end() );
             mQueue.clear();
             mJahAheadQueue.clear();
+            mJahReplayQueue.clear();
+            mJahReplayRunning = 0u;
             mJahAheadQueued.store( 0u, std::memory_order_relaxed );
             mFinished.clear();
             mRunning.clear();
@@ -258,9 +280,51 @@ namespace Ogre
         mWorkCv.notify_one();
     }
     //-----------------------------------------------------------------------------------
+    void HlmsAsyncCompiler::submitReplay( HlmsAsyncJob *job )
+    {
+        if( mThreads.empty() )
+        {
+            OGRE_DELETE job;
+            OGRE_EXCEPT( Exception::ERR_INVALID_STATE, "The asynchronous shader compiler is not running",
+                         "HlmsAsyncCompiler::submitReplay" );
+        }
+        mNumOutstanding.fetch_add( 1u, std::memory_order_relaxed );
+        job->mJahClass = JahReplay;
+        mJahRequests[JahReplay].fetch_add( 1u, std::memory_order_relaxed );
+        {
+            std::lock_guard<std::mutex> lock( mMutex );
+            mJahReplayQueue.push_back( job );
+        }
+        mWorkCv.notify_one();
+    }
+    //-----------------------------------------------------------------------------------
+    bool HlmsAsyncCompiler::jahReplayTakeable() const
+    {
+        return !mJahReplayQueue.empty() && mJahReplayRunning < kReplayRunning &&
+               ( mJahDraining || mJahPublishes >= mJahReplayNextAt );
+    }
+    //-----------------------------------------------------------------------------------
+    bool HlmsAsyncCompiler::_jahBoost( const void *key )
+    {
+        {
+            std::lock_guard<std::mutex> lock( mMutex );
+            std::deque<HlmsAsyncJob *>::iterator it = mJahReplayQueue.begin();
+            while( it != mJahReplayQueue.end() && ( *it )->mKey != key )
+                ++it;
+            if( it == mJahReplayQueue.end() )
+                return false;
+            HlmsAsyncJob *job = *it;
+            mJahReplayQueue.erase( it );
+            jahMoveToFrame( job );
+            mQueue.push_front( job );
+        }
+        mWorkCv.notify_one();
+        return true;
+    }
+    //-----------------------------------------------------------------------------------
     HlmsAsyncJob *HlmsAsyncCompiler::jahTakeQueued( const void *key )
     {
-        for( std::deque<HlmsAsyncJob *> *q : { &mQueue, &mJahAheadQueue } )
+        for( std::deque<HlmsAsyncJob *> *q : { &mQueue, &mJahAheadQueue, &mJahReplayQueue } )
         {
             for( std::deque<HlmsAsyncJob *>::iterator it = q->begin(); it != q->end(); ++it )
             {
@@ -278,8 +342,10 @@ namespace Ogre
     //-----------------------------------------------------------------------------------
     void HlmsAsyncCompiler::jahMoveToFrame( HlmsAsyncJob *job )
     {
-        if( job->mJahClass != JahAhead )
+        if( job->mJahClass != JahAhead && job->mJahClass != JahReplay )
             return;
+        if( job->mJahClass == JahReplay )
+            mJahBoosted.fetch_add( 1u, std::memory_order_relaxed );
         job->mJahClass = _jahClassOf( false, job->mOwner && job->mOwner->getType() != HLMS_COMPUTE );
         mJahRequests[job->mJahClass].fetch_add( 1u, std::memory_order_relaxed );
     }
@@ -316,6 +382,10 @@ namespace Ogre
         std::vector<HlmsAsyncJob *> done;
         {
             std::lock_guard<std::mutex> lock( mMutex );
+            // (Jahshaka, 7.5) the publishes counted: the replay hold's frames (a REPLAY job may be takeable now)
+            ++mJahPublishes;
+            if( !mJahReplayQueue.empty() && mJahReplayHoldFrames.load( std::memory_order_relaxed ) )
+                mWorkCv.notify_all();
             if( mFinished.empty() )
                 return 0u;
             done.swap( mFinished );
@@ -335,10 +405,10 @@ namespace Ogre
         // under load). It goes to the FRONT of the queue and the caller waits for a service
         // thread like any running job. Only with no service thread left (stopped under the
         // caller) does the main thread build it, on its own slot.
-        // (Jahshaka) in either class's queue: a waited ahead job moves to the front of the frame's own queue
+        // (Jahshaka) in any class's queue: a waited ahead or REPLAY job moves to the front of the frame's own queue
         if( HlmsAsyncJob *job = jahTakeQueued( key ) )
         {
-            jahMoveToFrame( job );  // (Jahshaka, 7.E) a waited ahead job is the frame's request now (decided by its tag)
+            jahMoveToFrame( job );  // (Jahshaka, 7.E / 7.5) a waited ahead or REPLAY job is the frame's request now (a replay one BOOSTED)
             {
                 if( mThreads.empty() )
                 {
@@ -406,6 +476,12 @@ namespace Ogre
     //-----------------------------------------------------------------------------------
     void HlmsAsyncCompiler::waitForAll()
     {
+        // (Jahshaka, 7.5) it waits for every job: the replay hold is lifted while it does (no publish comes meanwhile)
+        {
+            std::lock_guard<std::mutex> lock( mMutex );
+            mJahDraining = true;
+        }
+        mWorkCv.notify_all();
         while( getNumOutstanding() > 0u )
         {
             {
@@ -416,6 +492,8 @@ namespace Ogre
             }
             publish();
         }
+        std::lock_guard<std::mutex> lock( mMutex );
+        mJahDraining = false;
     }
     //-----------------------------------------------------------------------------------
     void HlmsAsyncCompiler::cancel( Hlms *owner )
@@ -423,7 +501,7 @@ namespace Ogre
         std::vector<HlmsAsyncJob *> dropped;
         {
             std::unique_lock<std::mutex> lock( mMutex );
-            for( std::deque<HlmsAsyncJob *> *q : { &mQueue, &mJahAheadQueue } )
+            for( std::deque<HlmsAsyncJob *> *q : { &mQueue, &mJahAheadQueue, &mJahReplayQueue } )
             {
                 for( std::deque<HlmsAsyncJob *>::iterator it = q->begin(); it != q->end(); )
                 {
@@ -503,8 +581,10 @@ namespace Ogre
             std::unique_lock<std::mutex> lock( mMutex );
             dropped.insert( dropped.end(), mQueue.begin(), mQueue.end() );
             dropped.insert( dropped.end(), mJahAheadQueue.begin(), mJahAheadQueue.end() );
+            dropped.insert( dropped.end(), mJahReplayQueue.begin(), mJahReplayQueue.end() );
             mQueue.clear();
             mJahAheadQueue.clear();
+            mJahReplayQueue.clear();
             mJahAheadQueued.store( 0u, std::memory_order_relaxed );
             mDoneCv.wait( lock, [this] {
                 for( HlmsAsyncJob *job : mRunning )

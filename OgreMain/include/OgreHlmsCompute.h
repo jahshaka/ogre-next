@@ -231,9 +231,11 @@ namespace Ogre
         void jahFileReadSet( const String &sourceFilename, const vector<uint32>::type &names );
         /// THE LOOKUP BEFORE THE PARSE: for each read set known for the job's template, the key over the job's
         /// values of that set (`properties`: mT[tid]'s, after jahSetRsProperties) and its hit (jahHit). Null: no
-        /// known set hits, the template is parsed.
+        /// known set hits, the template is parsed - unless `outCodeJobInFlight` (the asynchronous request's) is set:
+        /// a record whose code job is in flight (jahHit).
         const JahCodeRecord *jahLookup( const JahParseInputs &in, const PiecesMap &cppPieces,
-                                        const HlmsPropertyVec &properties, GpuProgramPtr &outProgram, bool join );
+                                        const HlmsPropertyVec &properties, GpuProgramPtr &outProgram, bool join,
+                                        bool *outCodeJobInFlight = 0 );
         /// A hit's six counts: the record's, or - for a count the job owns (jobCounts) - slot `tid`'s start value.
         void jahHitCounts( const JahCodeRecord &r, size_t tid, uint32 threadsPerGroup[3],
                            uint32 numThreadGroups[3] ) const;
@@ -242,8 +244,11 @@ namespace Ogre
         /// THE HIT: the record filed under `inputKey`, built with this root layout on this kind of API, whose program
         /// is compiled; null = a miss. `join`: a record whose code job is in flight waits for that job (the frame's
         /// synchronous build: compileShader) instead of missing; a deferred dispatch's question never waits.
+        /// `outCodeJobInFlight` (the asynchronous request, SHADER-SYSTEM-1 7.5): such a record's job is BOOSTED to the
+        /// front of the frame's own queue (HlmsAsyncCompiler::_jahBoost, no wait) and the flag set - the request goes
+        /// pending on it and never parses the template again.
         const JahCodeRecord *jahHit( const Hash &inputKey, const String &rootLayout, GpuProgramPtr &outProgram,
-                                     bool join );
+                                     bool join, bool *outCodeJobInFlight = 0 );
         /// Files a record (main thread); the generation moves only when the map changes.
         void jahFileRecord( const JahCodeRecordPtr &record );
 

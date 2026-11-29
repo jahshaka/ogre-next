@@ -289,7 +289,8 @@ namespace Ogre
     //-----------------------------------------------------------------------------------
     const HlmsCompute::JahCodeRecord *HlmsCompute::jahLookup( const JahParseInputs &in, const PiecesMap &cppPieces,
                                                              const HlmsPropertyVec &properties,
-                                                             GpuProgramPtr &outProgram, const bool join )
+                                                             GpuProgramPtr &outProgram, const bool join,
+                                                             bool *outCodeJobInFlight )
     {
         if( !msJahComputeKeyHook )
             return 0;
@@ -317,8 +318,10 @@ namespace Ogre
             }
             Hash key;
             jahInputKey( in, cppPieces, values, key );
-            if( const JahCodeRecord *hit = jahHit( key, in.rootLayout, outProgram, join ) )
+            if( const JahCodeRecord *hit = jahHit( key, in.rootLayout, outProgram, join, outCodeJobInFlight ) )
                 return hit;
+            if( outCodeJobInFlight && *outCodeJobInFlight )
+                return 0;
         }
         return 0;
     }
@@ -342,7 +345,8 @@ namespace Ogre
     }
     //-----------------------------------------------------------------------------------
     const HlmsCompute::JahCodeRecord *HlmsCompute::jahHit( const Hash &inputKey, const String &rootLayout,
-                                                          GpuProgramPtr &outProgram, const bool join )
+                                                          GpuProgramPtr &outProgram, const bool join,
+                                                          bool *outCodeJobInFlight )
     {
         JahRecordMap::iterator itor = mJahRecords.find( inputKey );
         if( itor == mJahRecords.end() )
@@ -376,13 +380,26 @@ namespace Ogre
                 "HlmsCompute: '" + r.name + ( bJoined ? "' joined its code job" : "' found no code job to join" ) +
                 " in " + StringConverter::toString( ms, 4 ) + " ms on the main thread (no template parse)" );
         }
-        ScopedLock lock( mMutex );
-        CompiledShaderMap::const_iterator program = mCompiledShaderCache.find( programKey );
-        if( program == mCompiledShaderCache.end() )
-            return 0;  // its code is not compiled (yet): the parse builds it
-        outProgram = program->second;
-        mJahUsedRecords.insert( inputKey );  // (Jahshaka) F10: a hit is a use
-        return &r;
+        {
+            ScopedLock lock( mMutex );
+            CompiledShaderMap::const_iterator program = mCompiledShaderCache.find( programKey );
+            if( program != mCompiledShaderCache.end() )
+            {
+                outProgram = program->second;
+                mJahUsedRecords.insert( inputKey );  // (Jahshaka) F10: a hit is a use
+                return &r;
+            }
+        }
+        // THE BOOST (SHADER-SYSTEM-1 7.5): the asynchronous request never waits and never parses past its record's job
+        // in flight: a queued REPLAY job moves to the front of the frame's own queue, and the request goes pending on it
+        // (a job already running or finished lands at its publish all the same). Outside mMutex (the publish takes it).
+        if( !join && outCodeJobInFlight && codeJob != mJahCodeJobs.end() && mHlmsManager &&
+            mHlmsManager->getAsyncCompiler() )
+        {
+            mHlmsManager->getAsyncCompiler()->_jahBoost( codeJob->second );
+            *outCodeJobInFlight = true;
+        }
+        return 0;  // its code is not compiled (yet): the parse builds it (or, boosted, its job does)
     }
     //-----------------------------------------------------------------------------------
     void HlmsCompute::jahFileRecord( const JahCodeRecordPtr &record )
@@ -960,12 +977,20 @@ namespace Ogre
             jahSetRsProperties( kNoTid );
             request->mKeyed = msJahComputeKeyHook != 0;
             GpuProgramPtr program;
+            bool codeJobInFlight = false;
             if( const JahCodeRecord *hit =
-                    jahLookup( inputs, job->mPieces, mT[kNoTid].setProperties, program, false ) )
+                    jahLookup( inputs, job->mPieces, mT[kNoTid].setProperties, program, false, &codeJobInFlight ) )
             {
                 request->mHit = true;
                 request->mShader = program;
                 jahHitCounts( *hit, kNoTid, request->mHitThreadsPerGroup, request->mHitNumThreadGroups );
+            }
+            else if( codeJobInFlight )
+            {
+                // (SHADER-SYSTEM-1 7.5) its record's code job is in flight, boosted: pending on it, no parse submitted
+                // (a later request hits the record once that job has published)
+                OGRE_DELETE request;
+                return inFlight;
             }
             else if( request->mKeyed )
             {
@@ -1452,8 +1477,8 @@ namespace Ogre
                 }
                 AsyncCodeJob *job = OGRE_NEW AsyncCodeJob( this, record, counter );
                 job->mWhat = "compute code '" + record->name + "'";
-                mJahCodeJobs[key] = job->mKey;  // in flight until its publish or discard (jahHit joins it)
-                compiler->submit( job );
+                mJahCodeJobs[key] = job->mKey;  // in flight until its publish or discard (jahHit joins or boosts it)
+                compiler->submitReplay( job );  // (SHADER-SYSTEM-1 7.5) the REPLAY class: behind every frame's own job
             }
         }
         records.clear();

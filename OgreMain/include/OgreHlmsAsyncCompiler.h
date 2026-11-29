@@ -119,15 +119,20 @@ namespace Ogre
         /** (Jahshaka, SHADER-SYSTEM-1 7.E) THE CLASSES A JOB IS COUNTED IN: a request is an ENTRY into a class - a
             submit, or an ahead job's move to the frame's own queue (_jahPromote, or waitFor taking it queued) - and a
             resolve is counted by the class the job is in when finish() publishes or discards it. So requests of the
-            three classes minus the moves = the submits, and the three resolves = getJahNumResolved().
+            four classes minus the moves = the submits, and the four resolves = getJahNumResolved().
         */
         enum JahClass : uint8
         {
             JahFrameGraphics = 0u,  ///< a frame's own request of a graphics Hlms
             JahFrameCompute = 1u,   ///< a frame's own request of HlmsCompute (a null owner counts here)
             JahAhead = 2u,          ///< submitted while the ahead class is on (_jahSetAheadClass)
-            JahNumClasses = 3u
+            JahReplay = 3u,         ///< (SHADER-SYSTEM-1 7.5) a recorded program replayed at boot (submitReplay)
+            JahNumClasses = 4u
         };
+        /** (Jahshaka, SHADER-SYSTEM-1 7.5) THE REPLAY's BUDGET, a COUNT: at most this many REPLAY jobs run at once, so
+            the service's other thread is always free for a frame's own job (core/threadbudget.h: 2 threads at rest).
+            Its value is revisited from stage 8's report (each job's ms and thread class), never a clock. */
+        static constexpr uint32 kReplayRunning = 1u;
         /// (Jahshaka) The class a job enters at submit: the one place it is decided.
         static uint8 _jahClassOf( bool aheadOn, bool graphicsOwner )
         {
@@ -144,6 +149,15 @@ namespace Ogre
         /// (a pass as it WILL be: RenderQueue::AheadListener, the engine's request-only passes). A service thread
         /// takes one only when mQueue is empty: the frame's own requests are always served first.
         std::deque<HlmsAsyncJob *>  mJahAheadQueue;  // GUARDED_BY( mMutex )
+        /// (Jahshaka, SHADER-SYSTEM-1 7.5) THE REPLAY CLASS: queued last, taken last (the frame's own queue, then the
+        /// ahead class, then this), at most kReplayRunning running at once.
+        std::deque<HlmsAsyncJob *>  mJahReplayQueue;  // GUARDED_BY( mMutex )
+        uint32                      mJahReplayRunning = 0u;     // GUARDED_BY( mMutex )
+        /// (the test door _jahReplayHoldFrames) publishes counted, the publish a REPLAY job may next be taken at, and
+        /// waitForAll's drain (which lifts the hold: it waits for every job)
+        uint64                      mJahPublishes = 0u;         // GUARDED_BY( mMutex )
+        uint64                      mJahReplayNextAt = 0u;      // GUARDED_BY( mMutex )
+        bool                        mJahDraining = false;       // GUARDED_BY( mMutex )
         std::vector<HlmsAsyncJob *> mRunning;   // GUARDED_BY( mMutex ), one per thread (or null)
         std::vector<HlmsAsyncJob *> mFinished;  // GUARDED_BY( mMutex )
         std::vector<std::thread>    mThreads;
@@ -165,11 +179,18 @@ namespace Ogre
         std::atomic<uint64> mJahAheadOverOwn{ 0u };   ///< (Jahshaka) ahead jobs taken with the own queue non-empty
         std::atomic<uint64> mJahRequests[JahNumClasses] = {};  ///< (Jahshaka, 7.E) entries into each class
         std::atomic<uint64> mJahResolved[JahNumClasses] = {};  ///< (Jahshaka, 7.E) resolves by the class at finish
-        /// (Jahshaka) Under mMutex: the queued job with this key taken out of either class's queue, or null.
+        std::atomic<uint64> mJahBoosted{ 0u };        ///< (Jahshaka, 7.5) REPLAY jobs moved to the frame's own queue
+        std::atomic<uint32> mJahReplayRunningMax{ 0u };  ///< (Jahshaka, 7.5) the most REPLAY jobs ever running at once
+        std::atomic<uint32> mJahReplayHoldFrames{ 0u };  ///< (Jahshaka, 7.5) the test door _jahReplayHoldFrames
+        /// (Jahshaka) Under mMutex: the queued job with this key taken out of any class's queue, or null.
         HlmsAsyncJob *jahTakeQueued( const void *key );
-        /// (Jahshaka, 7.E) Under mMutex: an AHEAD job moving to the frame's own queue is re-tagged FRAME and counted
-        /// as that class's request (its ahead request stays counted); a frame job is left as it is.
+        /// (Jahshaka, 7.E) Under mMutex: an AHEAD or REPLAY job moving to the frame's own queue is re-tagged FRAME and
+        /// counted as that class's request (its first request stays counted; a REPLAY one counted BOOSTED too); a frame
+        /// job is left as it is.
         void jahMoveToFrame( HlmsAsyncJob *job );
+        /// (Jahshaka, 7.5) Under mMutex: a service thread may take a REPLAY job now (one queued, the budget not
+        /// spent, the test door's hold passed or waitForAll draining).
+        bool jahReplayTakeable() const;
 
         void threadMain( uint32 threadIdx );
         void stopThreads();
@@ -193,6 +214,28 @@ namespace Ogre
         /// Main thread. Takes ownership. The service must be running. An URGENT job goes to the
         /// front of the queue (a placeholder: everything waiting draws with it).
         void submit( HlmsAsyncJob *job, bool urgent = false );
+
+        /** (Jahshaka, SHADER-SYSTEM-1 7.5) Main thread. Takes ownership. A RECORDED program replayed in the
+            background (HlmsCompute::jahPrewarmCode): the REPLAY class, queued behind every other class and run at most
+            kReplayRunning at once. A frame that needs it moves it to the front of its own queue (_jahBoost, waitFor).
+        */
+        void submitReplay( HlmsAsyncJob *job );
+
+        /** (Jahshaka, SHADER-SYSTEM-1 7.5) THE BOOST, main thread, never a wait: the REPLAY job with this key, still
+            queued, moves to the FRONT of the frame's own queue - a frame draws what it needs now (an asynchronous
+            request on a record whose program is still queued goes pending on it, never parses again). Counted in
+            getJahBoosted. @return True when a queued REPLAY job moved.
+        */
+        bool _jahBoost( const void *key );
+        /// (Jahshaka, 7.5) REPLAY jobs moved to the frame's own queue (the boost, a waitFor); any thread.
+        uint64 getJahBoosted() const { return mJahBoosted.load( std::memory_order_relaxed ); }
+        /// (Jahshaka, 7.5) The most REPLAY jobs that ever ran at once (counted at the take, under the lock: exact).
+        uint32 getJahReplayRunningMax() const { return mJahReplayRunningMax.load( std::memory_order_relaxed ); }
+        /** (Jahshaka, 7.5) A TEST DOOR (the arm shaders.replayHold), main thread: while above 0, a REPLAY job is taken
+            at most once every `frames` publishes (publish() counts them; never a sleep, never a held thread), so the
+            replay stays queued while a frame's own jobs run. waitForAll lifts it (it waits for every job).
+        */
+        void _jahReplayHoldFrames( uint32 frames ) { mJahReplayHoldFrames.store( frames, std::memory_order_relaxed ); }
 
         /// Main thread. Publishes every finished job. Returns how many it published.
         size_t publish();
