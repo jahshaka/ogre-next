@@ -72,6 +72,19 @@ namespace Ogre
     class _OgreVulkanExport VulkanRenderSystem final : public RenderSystem,
                                                        protected VulkanDeviceResourceManager
     {
+    public:
+        /// Jahshaka: one GPU sample's answer (the custom attribute "JahGpuSampleResults"): its id, its duration in ms
+        /// (NEGATIVE: a sample that will never have one) and its BEGIN in ms on the device's timestamp clock (only
+        /// differences between samples are meaningful; 0 for an untimed one) - the host's own times are spans less
+        /// the UNION of their children's intervals, which durations alone cannot give (TOP_OF_PIPE siblings overlap).
+        struct JahGpuSampleResult
+        {
+            uint32 sample;
+            float  ms;
+            double beginMs;
+        };
+
+    private:
         bool mInitialized;
 #ifdef OGRE_VULKAN_USE_SWAPPY
         bool mSwappyFramePacing;
@@ -294,7 +307,7 @@ namespace Ogre
         std::vector<uint32>       mJahFree;      ///< pools ready for a reset + reuse
         std::vector<uint32>       mJahParked;    ///< "never" answers made with no pool open
         std::vector<JahGpuSample> mJahSampleStack;   ///< samples nest
-        std::vector<std::pair<uint32, float> > mJahResults;
+        std::vector<JahGpuSampleResult> mJahResults;
         /// Readback scratch, sized to what a pool actually wrote rather than to
         /// the whole pool (which was 64 KB every frame).
         FastArray<uint64>         mJahRawResults;

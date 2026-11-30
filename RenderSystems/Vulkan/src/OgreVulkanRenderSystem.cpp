@@ -3260,11 +3260,14 @@ namespace Ogre
             {
                 const uint64 *b = raw + (size_t)p.samples[i].query * 2u;
                 const uint64 *e = raw + (size_t)( p.samples[i].query + 1u ) * 2u;
-                // A wrapped counter has no time; it is reported, not dropped.
+                // A wrapped counter has no time; it is reported, not dropped. The begin rides with it: the host's
+                // own time of a row is its span less the union of its children's intervals.
                 const float ms = e[0] < b[0] ? -1.0f
                                              : float( double( e[0] - b[0] ) *
                                                       double( mJahTimestampPeriodNs ) * 1e-6 );
-                mJahResults.push_back( std::pair<uint32, float>( p.samples[i].hash, ms ) );
+                const JahGpuSampleResult r = { p.samples[i].hash, ms,
+                                               double( b[0] ) * double( mJahTimestampPeriodNs ) * 1e-6 };
+                mJahResults.push_back( r );
             }
             for( size_t i = 0u; i < p.bubbles.size(); ++i )
             {
@@ -3294,7 +3297,10 @@ namespace Ogre
             // FORCED (a pool unanswered for kJahMaxPendingPools frames): every
             // sample in it is reported lost rather than kept waiting forever.
             for( size_t i = 0u; i < p.samples.size(); ++i )
-                mJahResults.push_back( std::pair<uint32, float>( p.samples[i].hash, -1.0f ) );
+            {
+                const JahGpuSampleResult r = { p.samples[i].hash, -1.0f, 0.0 };
+                mJahResults.push_back( r );
+            }
             for( size_t i = 0u; i < p.bubbles.size(); ++i )
             {
                 for( size_t h = 0u; h < p.bubbles[i].hashes.size(); ++h )
@@ -3302,7 +3308,10 @@ namespace Ogre
             }
         }
         for( size_t i = 0u; i < p.lost.size(); ++i )
-            mJahResults.push_back( std::pair<uint32, float>( p.lost[i], -1.0f ) );
+        {
+            const JahGpuSampleResult r = { p.lost[i], -1.0f, 0.0 };
+            mJahResults.push_back( r );
+        }
         p.samples.clear();
         p.lost.clear();
         p.bubbles.clear();
@@ -3385,7 +3394,10 @@ namespace Ogre
         mJahOpenFlushes.clear();
         // The answers parked while no pool was open go out with this resolve.
         for( size_t i = 0u; i < mJahParked.size(); ++i )
-            mJahResults.push_back( std::pair<uint32, float>( mJahParked[i], -1.0f ) );
+        {
+            const JahGpuSampleResult r = { mJahParked[i], -1.0f, 0.0 };
+            mJahResults.push_back( r );
+        }
         mJahParked.clear();
 
         // The pool the frame that just ended wrote joins the waiting list.
@@ -3532,13 +3544,12 @@ namespace Ogre
         }
         else if( name == "JahGpuSampleResults" )
         {
-            // (sample id, milliseconds) for every pool that resolved at the
-            // last JahGpuFrameBegin — each sample exactly once; a NEGATIVE time
-            // is a sample that will never have one (no room, a wrapped counter,
-            // a pool lost). Appended, never cleared, so one caller can drain
-            // several.
-            std::vector<std::pair<uint32, float> > *out =
-                (std::vector<std::pair<uint32, float> > *)pData;
+            // (sample id, milliseconds, begin) for every pool that resolved at
+            // the last JahGpuFrameBegin — each sample exactly once; a NEGATIVE
+            // time is a sample that will never have one (no room, a wrapped
+            // counter, a pool lost). Appended, never cleared, so one caller can
+            // drain several.
+            std::vector<JahGpuSampleResult> *out = (std::vector<JahGpuSampleResult> *)pData;
             out->insert( out->end(), mJahResults.begin(), mJahResults.end() );
             mJahResults.clear();
             return;
