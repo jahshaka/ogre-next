@@ -254,6 +254,8 @@ namespace Ogre
         mJahOverflowed( 0u ),
         mJahOverflowedLastFrame( 0u ),
         mJahTimestampPeriodNs( 0.0f ),
+        mJahTimestampBase( 0u ),
+        mJahTimestampBased( false ),
         mJahGpuProfiling( false ),
 #endif
         mCache( 0 ),
@@ -3097,6 +3099,7 @@ namespace Ogre
         mJahParked.clear();
         mJahPools.push_back( first );
         mJahTimestampPeriodNs = props.limits.timestampPeriod;
+        mJahTimestampBased = false;
         // The first pool is unreset: it is written only after the first
         // jahGpuFrameBegin, which resets it from the free list.
         mJahFree.push_back( 0u );
@@ -3261,12 +3264,19 @@ namespace Ogre
                 const uint64 *b = raw + (size_t)p.samples[i].query * 2u;
                 const uint64 *e = raw + (size_t)( p.samples[i].query + 1u ) * 2u;
                 // A wrapped counter has no time; it is reported, not dropped. The begin rides with it: the host's
-                // own time of a row is its span less the union of its children's intervals.
+                // own time of a row is its span less the union of its children's intervals. The begin is counted
+                // in TICKS from a base before it becomes ms: the raw tick is epoch-sized (REDS-C's final read).
                 const float ms = e[0] < b[0] ? -1.0f
                                              : float( double( e[0] - b[0] ) *
                                                       double( mJahTimestampPeriodNs ) * 1e-6 );
-                const JahGpuSampleResult r = { p.samples[i].hash, ms,
-                                               double( b[0] ) * double( mJahTimestampPeriodNs ) * 1e-6 };
+                if( !mJahTimestampBased )
+                {
+                    mJahTimestampBase = b[0];
+                    mJahTimestampBased = true;
+                }
+                const JahGpuSampleResult r = {
+                    p.samples[i].hash, ms,
+                    double( int64( b[0] - mJahTimestampBase ) ) * double( mJahTimestampPeriodNs ) * 1e-6 };
                 mJahResults.push_back( r );
             }
             for( size_t i = 0u; i < p.bubbles.size(); ++i )

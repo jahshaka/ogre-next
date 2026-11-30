@@ -74,8 +74,8 @@ namespace Ogre
     {
     public:
         /// Jahshaka: one GPU sample's answer (the custom attribute "JahGpuSampleResults"): its id, its duration in ms
-        /// (NEGATIVE: a sample that will never have one) and its BEGIN in ms on the device's timestamp clock (only
-        /// differences between samples are meaningful; 0 for an untimed one) - the host's own times are spans less
+        /// (NEGATIVE: a sample that will never have one) and its BEGIN in ms since the device's first answered sample
+        /// (only differences between samples are meaningful; 0 for an untimed one) - the host's own times are spans less
         /// the UNION of their children's intervals, which durations alone cannot give (TOP_OF_PIPE siblings overlap).
         struct JahGpuSampleResult
         {
@@ -319,6 +319,10 @@ namespace Ogre
         uint32                    mJahOverflowed;
         uint32                    mJahOverflowedLastFrame;
         float                     mJahTimestampPeriodNs;
+        /// The device tick every answered begin is counted from (the first answered sample's): a raw tick in ms
+        /// is an epoch-sized double whose ulp (~2.4e-4 ms at 1.8e12 ms) the host's begin + ms would round away.
+        uint64                    mJahTimestampBase;
+        bool                      mJahTimestampBased;
         bool                      mJahGpuProfiling;
         /// Closes the frame's pool, reports every pool whose results are back,
         /// and resets a free pool for the new frame. Called through
