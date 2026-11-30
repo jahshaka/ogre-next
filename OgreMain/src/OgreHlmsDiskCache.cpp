@@ -189,8 +189,9 @@ namespace Ogre
                         copy.jahUsed = hlms->mShaderCodeCache[copy.jahLive].jahUsed;
                 }
                 // (Jahshaka) THE ENTRIES applyTo KEPT ASIDE (Hlms::mDiskCacheDeferred), written back while their
-                // piece is still unknown to this session: a piece this session registered was recompiled live from
-                // its current content, so its old entries — and its old checksum — are not saved beside the new.
+                // piece is still unknown to this session: a piece this session registered had its entries compiled
+                // back into the code cache (Hlms::jahRestoreDeferredEntries, saved above with it) or dropped as stale,
+                // so its kept entries — and its old checksum — are not saved beside them.
                 for( const Hlms::DiskCacheDeferredPiece &kept : hlms->mDiskCacheDeferredPieces )
                 {
                     const int32 nameHash = static_cast<int32>( IdString( kept.filename ).getU32Value() );

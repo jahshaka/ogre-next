@@ -4933,9 +4933,12 @@ namespace Ogre
 
         if( itor == mDatablockCustomPieceFiles.end() )
         {
-            ScopedLock lock( mMutex );  // ASYNC-SHADERS-1: see parseCustomPiece
-            mDatablockCustomPieceFiles.insert(
-                { filenameHash, { filename, resourceGroup, sourceCode } } );
+            {
+                ScopedLock lock( mMutex );  // ASYNC-SHADERS-1: see parseCustomPiece
+                mDatablockCustomPieceFiles.insert(
+                    { filenameHash, { filename, resourceGroup, sourceCode } } );
+            }
+            jahRestoreDeferredEntries( filenameHash );
         }
         else if( itor->second.sourceCode != sourceCode )
         {
@@ -4948,6 +4951,94 @@ namespace Ogre
                              "Maybe there's a file name hash collision?",
                          "Hlms::_addDatablockCustomPieceFile" );
         }
+    }
+    //-----------------------------------------------------------------------------------
+    void Hlms::jahRestoreDeferredEntries( const int32 filenameHash )
+    {
+        if( mDiskCacheDeferred.empty() )
+            return;
+        // THE CONTENT AN ENTRY WAS MADE FROM, per kept piece (by its name's hash): its saved checksum.
+        // A piece the entry names that is NOT kept aside was registered at load with its saved content.
+        const auto keptHash = [this]( const int32 nameHash ) -> const DiskCacheDeferredPiece *
+        {
+            for( const DiskCacheDeferredPiece &kept : mDiskCacheDeferredPieces )
+            {
+                if( static_cast<int32>( IdString( kept.filename ).getU32Value() ) == nameHash )
+                    return &kept;
+            }
+            return 0;
+        };
+        // 1 = every piece registered with the entry's content, 0 = a piece still unknown (the entry waits),
+        // -1 = a piece registered with other content (the entry is stale).
+        const auto readiness = [this, &keptHash]( const DiskCacheDeferredEntry &entry ) -> int
+        {
+            int ready = 1;
+            for( size_t i = 0u; i < CustomPieceStage::NumCustomPieceStages; ++i )
+            {
+                const int32 name = getProperty( entry.mergedCache.setProperties,
+                                                HlmsBaseProp::_DatablockCustomPieceShaderName[i] );
+                if( !name )
+                    continue;
+                DatablockCustomPieceFileMap::const_iterator live = mDatablockCustomPieceFiles.find( name );
+                if( live == mDatablockCustomPieceFiles.end() )
+                {
+                    ready = 0;
+                    continue;
+                }
+                if( const DiskCacheDeferredPiece *kept = keptHash( name ) )
+                {
+                    uint64 current[2];
+                    live->second.getCodeChecksum( current );
+                    if( current[0] != kept->sourceCodeHash[0] || current[1] != kept->sourceCodeHash[1] )
+                        return -1;
+                }
+            }
+            return ready;
+        };
+        size_t restored = 0u, stale = 0u;
+        std::vector<DiskCacheDeferredEntry> waiting;
+        for( const DiskCacheDeferredEntry &entry : mDiskCacheDeferred )
+        {
+            bool names = false;
+            for( size_t i = 0u; i < CustomPieceStage::NumCustomPieceStages; ++i )
+            {
+                names |= getProperty( entry.mergedCache.setProperties,
+                                      HlmsBaseProp::_DatablockCustomPieceShaderName[i] ) == filenameHash;
+            }
+            const int ready = names ? readiness( entry ) : 0;
+            if( ready == 0 )
+            {
+                waiting.push_back( entry );
+                continue;
+            }
+            if( ready < 0 )
+            {
+                ++stale;
+                continue;
+            }
+            uint32 shaderCounter;
+            {
+                ScopedLock lock( mMutex );
+                shaderCounter = mShadersGenerated++;
+            }
+            try
+            {
+                _compileShaderFromPreprocessedSource( entry.mergedCache, entry.sourceFile, shaderCounter,
+                                                      kNoTid );
+                ++restored;
+            }
+            catch( Exception & )
+            {
+                ++stale;  // as applyTo: an entry that does not compile is not the cache's to serve (the frame parses)
+            }
+        }
+        if( !restored && !stale )
+            return;
+        mDiskCacheDeferred.swap( waiting );
+        LogManager::getSingleton().logMessage(
+            "HlmsDiskCache: custom piece registered - " + StringConverter::toString( restored ) +
+            " kept entr" + ( restored == 1u ? "y" : "ies" ) + " compiled from the cache's source, " +
+            StringConverter::toString( stale ) + " dropped (the piece's content changed, or its source failed to compile)" );
     }
     //-----------------------------------------------------------------------------------
     Hlms::CachedCustomPieceFileStatus Hlms::_addDatablockCustomPieceFile(

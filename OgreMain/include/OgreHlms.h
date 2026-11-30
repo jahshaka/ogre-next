@@ -460,6 +460,12 @@ namespace Ogre
         };
         std::vector<DiskCacheDeferredEntry> mDiskCacheDeferred;
         std::vector<DiskCacheDeferredPiece> mDiskCacheDeferredPieces;
+        /// (Jahshaka) A PIECE REGISTERED LIVE GETS ITS KEPT ENTRIES BACK: the entries mDiskCacheDeferred holds for the
+        /// piece `filenameHash` (just registered by a datablock), each of whose pieces is now registered with the content
+        /// the entry was made from, are compiled from their saved source (no template parse) into the shader code cache,
+        /// as applyTo would have compiled them had the piece been reachable at load. Entries of the piece made from other
+        /// content are stale and dropped. Without it every launch compiled a graph material's permutations in its frames.
+        void jahRestoreDeferredEntries( int32 filenameHash );
 
         /// The default datablock occupies the name IdString(); which is not the same as IdString("")
         HlmsDatablock *mDefaultDatablock;
