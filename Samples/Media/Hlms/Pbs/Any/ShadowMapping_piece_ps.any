@@ -192,7 +192,7 @@
 		@end
 		@property( hlms_static_branch_shadow_map_lights )
 			@property( !skip_normal_offset_bias_vs )
-				@piece( shadowMapNormalOffsetBias_cur_shadow_map )getNormalOffsetBias( inPs.worldNorm @insertpiece( two_sided_flip_normal ), pixelData.geomNormal, light0Buf.lights[light_idx].spotDirection.xyz, passBuf.shadowRcv[cur_shadow_map].invShadowMapSize.x, passBuf.shadowRcv[cur_shadow_map].shadowDepthRange.y, passBuf.shadowRcv[cur_shadow_map].normalOffsetBias, shadowmap_uv_min[cur_shadow_map], shadowmap_uv_max[cur_shadow_map] )@end
+				@piece( shadowMapNormalOffsetBias_cur_shadow_map )getNormalOffsetBias( inPs.worldNorm @insertpiece( two_sided_flip_normal ), pixelData.geomNormal, light0Buf.lights[light_idx].spotDirection.xyz, passBuf.shadowRcv[cur_shadow_map].invShadowMapSize.x, passBuf.shadowRcv[cur_shadow_map].shadowDepthRange.y, passBuf.shadowRcv[cur_shadow_map].normalOffsetBias, shadowmap_uv_min_cur, shadowmap_uv_max_cur )@end
 			@else
 				@piece( shadowMapNormalOffsetBias_cur_shadow_map )float3( 0.0f, 0.0f, 0.0f )@end
 			@end
@@ -580,7 +580,7 @@
 		* getShadow( hlms_shadowmap@value(static_branch_shadow_atlas_map), @insertpiece( UseSamplerShadow )
 					 inPs_posL_cur_shadow_map,
 					 passBuf.shadowRcv[cur_shadow_map].invShadowMapSize
-					 , shadowmap_uv_min[cur_shadow_map], shadowmap_uv_max[cur_shadow_map] )
+					 , shadowmap_uv_min_cur, shadowmap_uv_max_cur )
 	@end
 
 	@piece( DarkenWithShadowPoint_cur_shadow_map )
@@ -590,7 +590,7 @@
 						  inPs.pos.xyz, light0Buf.lights[light_idx].position.xyz,
 						  passBuf.shadowRcv[cur_shadow_map].invShadowMapSize,
 						  passBuf.shadowRcv[cur_shadow_map].shadowDepthRange.xy
-						  , shadowmap_uv_min[cur_shadow_map], shadowmap_uv_max[cur_shadow_map], shadowmap_uv_length[cur_shadow_map] PASSBUF_ARG )
+						  , shadowmap_uv_min_cur, shadowmap_uv_max_cur, shadowmap_uv_length_cur PASSBUF_ARG )
 	@end
 
 @else

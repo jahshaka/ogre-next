@@ -524,27 +524,6 @@
 		midf spotCosAngle;
 	@end
 
-	@property( hlms_static_branch_shadow_map_lights )
-		const float2 shadowmap_uv_min[@value(hlms_num_shadow_map_lights)] =
-			OGRE_ARRAY_START( float2 )
-					hlms_shadowmap0_uv_min
-					@foreach( hlms_num_shadow_map_lights, n, 1 )
-					, hlms_shadowmap@n_uv_min@end
-			OGRE_ARRAY_END;
-		const float2 shadowmap_uv_max[@value(hlms_num_shadow_map_lights)] =
-			OGRE_ARRAY_START( float2 )
-				hlms_shadowmap0_uv_max
-				@foreach( hlms_num_shadow_map_lights, n, 1 )
-				, hlms_shadowmap@n_uv_max@end
-			OGRE_ARRAY_END;
-		const float2 shadowmap_uv_length[@value(hlms_num_shadow_map_lights)] =
-			OGRE_ARRAY_START( float2 )
-				hlms_shadowmap0_uv_length
-				@foreach( hlms_num_shadow_map_lights, n, 1 )
-				, hlms_shadowmap@n_uv_length@end
-			OGRE_ARRAY_END;
-	@end
-
 	@property( needs_refl_dir )
 		pixelData.reflDir = _h( 2.0 ) * dot( pixelData.viewDir, pixelData.normal ) * pixelData.normal -
 							pixelData.viewDir;
@@ -603,6 +582,20 @@
 	const int sm_point_lights_end = light_idx + sm_point_lights_num;
 	for( ; light_idx<sm_point_lights_end; light_idx++ )
 	{
+		// JAHSHAKA (DYN-INDEX-1): THIS LIGHT's MAP RECTANGLE in the shared atlas, selected by literal map numbers - no
+		// local table indexed by the map counter (a local array indexed by a non-constant is the driver's miscompile
+		// class, DOCS/OGRE_NEXT_CHANGES.md); ShadowMapping_piece_ps.any's static-branch pieces read these three
+		float2 shadowmap_uv_min_cur = hlms_shadowmap0_uv_min;
+		float2 shadowmap_uv_max_cur = hlms_shadowmap0_uv_max;
+		float2 shadowmap_uv_length_cur = hlms_shadowmap0_uv_length;
+		@foreach( hlms_num_shadow_map_lights, n, 1 )
+		if( cur_shadow_map == @n )
+		{
+			shadowmap_uv_min_cur = hlms_shadowmap@n_uv_min;
+			shadowmap_uv_max_cur = hlms_shadowmap@n_uv_max;
+			shadowmap_uv_length_cur = hlms_shadowmap@n_uv_length;
+		}
+		@end
 		lightDir = light0Buf.lights[light_idx].position.xyz - inPs.pos;
 		fDistance= length( lightDir );
 		if( fDistance <= light0Buf.lights[light_idx].attenuation.x @insertpiece( andObjLightMaskCmp_light_idx ) )
@@ -665,6 +658,20 @@
 	const int sm_spot_lights_end = light_idx + sm_spot_lights_num;
 	for( ; light_idx<sm_spot_lights_end; light_idx++ )
 	{
+		// JAHSHAKA (DYN-INDEX-1): THIS LIGHT's MAP RECTANGLE in the shared atlas, selected by literal map numbers - no
+		// local table indexed by the map counter (a local array indexed by a non-constant is the driver's miscompile
+		// class, DOCS/OGRE_NEXT_CHANGES.md); ShadowMapping_piece_ps.any's static-branch pieces read these three
+		float2 shadowmap_uv_min_cur = hlms_shadowmap0_uv_min;
+		float2 shadowmap_uv_max_cur = hlms_shadowmap0_uv_max;
+		float2 shadowmap_uv_length_cur = hlms_shadowmap0_uv_length;
+		@foreach( hlms_num_shadow_map_lights, n, 1 )
+		if( cur_shadow_map == @n )
+		{
+			shadowmap_uv_min_cur = hlms_shadowmap@n_uv_min;
+			shadowmap_uv_max_cur = hlms_shadowmap@n_uv_max;
+			shadowmap_uv_length_cur = hlms_shadowmap@n_uv_length;
+		}
+		@end
 		lightDir = light0Buf.lights[light_idx].position.xyz - inPs.pos;
 		fDistance= length( lightDir );
 		lightDir *= 1.0 / fDistance;
