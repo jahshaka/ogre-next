@@ -445,6 +445,21 @@ namespace Ogre
     //-----------------------------------------------------------------------------------
     HlmsComputePso HlmsCompute::compileShader( HlmsComputeJob *job, uint32 finalHash )
     {
+        // (Jahshaka, SHADER-REDS) THE COMPILE REPORT's in-frame mark, Hlms::createShaderCacheEntry's for a compute
+        // build: this one runs on the frame's thread (dispatch), so every compile it makes (its parse, its shader,
+        // its pipeline) was waited on by a frame - on its own lines' condition (the background compiler running).
+        struct JahInFrameScope
+        {
+            bool on;
+            ~JahInFrameScope()
+            {
+                if( on )
+                    RenderSystem::_jahSetInFrame( false );
+            }
+        } jahInFrame = { mHlmsManager && mHlmsManager->getAsyncCompiler()->isRunning() };
+        if( jahInFrame.on )
+            RenderSystem::_jahSetInFrame( true );
+
         // Assumes mSetProperties is already set
         // mSetProperties[kNoTid].clear();
         // Add RenderSystem-specific properties (and the rest of the set every parse starts from)
