@@ -219,11 +219,24 @@ namespace Ogre
     }
     //-----------------------------------------------------------------------------------
     bool HlmsCompute::jahInputKey( const JahParseInputs &in, const PiecesMap &cppPieces,
-                                   const JahPropertyReads &reads, Hash &outKey ) const
+                                   const vector<uint32>::type &insertedPieces, const JahPropertyReads &reads,
+                                   Hash &outKey ) const
     {
         if( !msJahComputeKeyHook )
             return false;
-        const JahKeyInputs keyIn = { in.templateText, &in.pieceFiles, &cppPieces, &reads, &in.rootLayout };
+        // (SHADER-REDS-2) THE C++ PIECES THE PARSE INSERTED, nothing else: the job's auto pieces describe every bound
+        // slot (HlmsComputeJob::setTextureProperties), most of which a template never inserts - a value of the
+        // binding the compiler never sees split one program's key per binding (the VCT injection, one per cascade).
+        PiecesMap inserted;
+        for( const uint32 name : insertedPieces )
+        {
+            for( const PiecesMap::value_type &p : cppPieces )
+            {
+                if( p.first.getU32Value() == name )
+                    inserted.insert( p );
+            }
+        }
+        const JahKeyInputs keyIn = { in.templateText, &in.pieceFiles, &inserted, &reads, &in.rootLayout };
         msJahComputeKeyHook( keyIn, outKey.hashVal );
         return true;
     }
@@ -280,12 +293,14 @@ namespace Ogre
         return job->mPsoCacheHash < mComputeShaderCache.size() ? &mComputeShaderCache[job->mPsoCacheHash].pso : 0;
     }
     //-----------------------------------------------------------------------------------
-    void HlmsCompute::jahFileReadSet( const String &sourceFilename, const vector<uint32>::type &names )
+    void HlmsCompute::jahFileReadSet( const String &sourceFilename, const vector<uint32>::type &names,
+                                      const vector<uint32>::type &pieces )
     {
         ScopedLock lock( mMutex );
-        vector<vector<uint32>::type>::type &sets = mJahReadSets[sourceFilename];
-        if( std::find( sets.begin(), sets.end(), names ) == sets.end() )
-            sets.push_back( names );
+        vector<JahReadSet>::type &sets = mJahReadSets[sourceFilename];
+        const JahReadSet set = { names, pieces };
+        if( std::find( sets.begin(), sets.end(), set ) == sets.end() )
+            sets.push_back( set );
     }
     //-----------------------------------------------------------------------------------
     const HlmsCompute::JahCodeRecord *HlmsCompute::jahLookup( const JahParseInputs &in, const PiecesMap &cppPieces,
@@ -295,21 +310,20 @@ namespace Ogre
     {
         if( !msJahComputeKeyHook )
             return 0;
-        vector<vector<uint32>::type>::type sets;
+        vector<JahReadSet>::type sets;
         {
             ScopedLock lock( mMutex );
-            std::map<String, vector<vector<uint32>::type>::type>::const_iterator it =
-                mJahReadSets.find( in.sourceFilename );
+            std::map<String, vector<JahReadSet>::type>::const_iterator it = mJahReadSets.find( in.sourceFilename );
             if( it == mJahReadSets.end() )
                 return 0;
             sets = it->second;
         }
         JahPropertyReads values;
-        for( const vector<uint32>::type &names : sets )
+        for( const JahReadSet &set : sets )
         {
             // The job's values of THIS set: each name's value where the parse would start, or absent.
             values.clear();
-            for( const uint32 name : names )
+            for( const uint32 name : set.names )
             {
                 HlmsPropertyVec::const_iterator p =
                     std::find_if( properties.begin(), properties.end(),
@@ -318,7 +332,7 @@ namespace Ogre
                 values.push_back( r );
             }
             Hash key;
-            jahInputKey( in, cppPieces, values, key );
+            jahInputKey( in, cppPieces, set.pieces, values, key );
             if( const JahCodeRecord *hit = jahHit( key, in.rootLayout, outProgram, join, outCodeJobInFlight ) )
                 return hit;
             if( outCodeJobInFlight && *outCodeJobInFlight )
@@ -643,9 +657,10 @@ namespace Ogre
                 record->arrayBindings = bArrayBindings;
                 record->jobCounts = jahJobCounts( readLog );
                 Hash inputKey;
-                jahInputKey( inputs, job->mPieces, readLog.reads, inputKey );
+                jahInputKey( inputs, job->mPieces, readLog.pieces, readLog.reads, inputKey );
                 jahNames( readLog.reads, record->readNames );
-                jahFileReadSet( inputs.sourceFilename, record->readNames );
+                record->pieceNames = readLog.pieces;
+                jahFileReadSet( inputs.sourceFilename, record->readNames, record->pieceNames );
                 record->inputKey[0] = inputKey.hashVal[0];
                 record->inputKey[1] = inputKey.hashVal[1];
                 record->programKey[0] = hashVal.hashVal[0];
@@ -874,6 +889,7 @@ namespace Ogre
         String                    mRootLayoutBytes;
         vector<JahFileHash>::type mFiles;
         JahPropertyReads          mReads;
+        vector<uint32>::type      mInsertedPieces;  ///< (SHADER-REDS-2) the pieces the parse inserted, by name
         uint8                     mJobCounts;
         String                    mGenerated;
         Hash                      mProgramKey;
@@ -1244,10 +1260,11 @@ namespace Ogre
             // (7.7) the read set, filed where the parse ran (the main thread's next lookup reads it); its input
             // key is taken at the publish
             request.mReads = readLog.reads;
+            request.mInsertedPieces = readLog.pieces;
             request.mJobCounts = jahJobCounts( readLog );
             vector<uint32>::type names;
             jahNames( readLog.reads, names );
-            jahFileReadSet( request.mSourceFilename + mShaderFileExt, names );
+            jahFileReadSet( request.mSourceFilename + mShaderFileExt, names, readLog.pieces );
         }
         finish();
     }
@@ -1304,10 +1321,12 @@ namespace Ogre
             inputs.pieceFiles.push_back( { request.mPieceNames[i], &request.mPieceTexts[i] } );
         inputs.rootLayout = request.mRootLayoutBytes;
         Hash inputKey;
-        if( request.mKeyed && !request.mHit && jahInputKey( inputs, request.mPieces, request.mReads, inputKey ) )
+        if( request.mKeyed && !request.mHit &&
+            jahInputKey( inputs, request.mPieces, request.mInsertedPieces, request.mReads, inputKey ) )
         {
             std::shared_ptr<JahCodeRecord> record = std::make_shared<JahCodeRecord>();
             jahNames( request.mReads, record->readNames );
+            record->pieceNames = request.mInsertedPieces;
             record->jobCounts = request.mJobCounts;
             record->inputKey[0] = inputKey.hashVal[0];
             record->inputKey[1] = inputKey.hashVal[1];
@@ -1507,7 +1526,7 @@ namespace Ogre
             mJahRecords[key] = record;
             ++mJahRecordGeneration;
             // (7.7) its read set joins the template's: this launch's lookups key a job over it
-            jahFileReadSet( record->sourceFilename, record->readNames );
+            jahFileReadSet( record->sourceFilename, record->readNames, record->pieceNames );
             if( compiler && compiler->isRunning() )
             {
                 uint32 counter;

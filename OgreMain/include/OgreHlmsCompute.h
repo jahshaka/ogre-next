@@ -148,6 +148,9 @@ namespace Ogre
             /// (SHADER-SYSTEM-1 7.7) THE READ SET's names, sorted: the properties the parse read before writing
             /// them (Hlms::JahReadLog); the input key holds their values. A launch's lookup keys a job over them.
             vector<uint32>::type readNames;
+            /// (SHADER-REDS-2) THE PIECES the parse INSERTED, their names sorted (Hlms::JahReadLog::pieces): the input
+            /// key holds the job's C++ pieces of these names, by content. A launch's lookup keys a job over them.
+            vector<uint32>::type pieceNames;
             /// (7.7) THE COUNTS THE JOB OWNS: bit i (threads per group x, y, z, then thread groups x, y, z) set = the
             /// parse never read nor wrote that count - a pipeline's input, not the parse's: a hit takes the JOB's
             /// value (the IBL's mips share one parse, each dispatches its own groups); clear = the parse's, the
@@ -221,14 +224,24 @@ namespace Ogre
         /// A file's bytes, through the memo.
         const String &jahFileText( const String &filename );
         void jahGatherInputs( HlmsComputeJob *job, JahParseInputs &out );
-        /// The input key of `in` over a read set's values. False with no hook.
-        bool jahInputKey( const JahParseInputs &in, const PiecesMap &cppPieces, const JahPropertyReads &reads,
+        /// The input key of `in` over a read set's values and the job's C++ pieces NAMED in `insertedPieces` (the
+        /// pieces that set's parse inserted: SHADER-REDS-2 - one it never inserts is no input). False with no hook.
+        bool jahInputKey( const JahParseInputs &in, const PiecesMap &cppPieces,
+                          const vector<uint32>::type &insertedPieces, const JahPropertyReads &reads,
                           Hash &outKey ) const;
         /// (SHADER-SYSTEM-1 7.7) THE READ SETS each template's parses recorded, by its file name (sourceFilename):
-        /// usually one, a few for a template whose reads branch. Filed where a parse ran - the main thread or a
-        /// service thread (compileAsync) - and read by the main thread's lookups: under mMutex.
-        std::map<String, vector<vector<uint32>::type>::type> mJahReadSets;
-        void jahFileReadSet( const String &sourceFilename, const vector<uint32>::type &names );
+        /// usually one, a few for a template whose reads branch - each the properties read and the pieces inserted.
+        /// Filed where a parse ran - the main thread or a service thread (compileAsync) - and read by the main
+        /// thread's lookups: under mMutex.
+        struct JahReadSet
+        {
+            vector<uint32>::type names;   ///< JahCodeRecord::readNames
+            vector<uint32>::type pieces;  ///< JahCodeRecord::pieceNames
+            bool operator==( const JahReadSet &o ) const { return names == o.names && pieces == o.pieces; }
+        };
+        std::map<String, vector<JahReadSet>::type> mJahReadSets;
+        void jahFileReadSet( const String &sourceFilename, const vector<uint32>::type &names,
+                             const vector<uint32>::type &pieces );
         /// THE LOOKUP BEFORE THE PARSE: for each read set known for the job's template, the key over the job's
         /// values of that set (`properties`: mT[tid]'s, after jahSetRsProperties) and its hit (jahHit). Null: no
         /// known set hits, the template is parsed - unless `outCodeJobInFlight` (the asynchronous request's) is set:

@@ -176,6 +176,9 @@ namespace Ogre
         {
             JahPropertyReads     reads;    ///< sorted by name
             vector<uint32>::type written;  ///< sorted: names written before any read
+            /// sorted: the pieces the parse INSERTED (SHADER-REDS-2: a C++ piece is an input only then - the
+            /// compute key takes the job's pieces of these names, by content; one it never inserts is no input)
+            vector<uint32>::type pieces;
             /// Read or written by the recorded parse.
             bool touched( uint32 name ) const;
         };
