@@ -325,6 +325,27 @@ namespace Ogre
             removePiece( propName.c_str() );
             propName.resize( texturePropSize );
 
+            // JAHSHAKA fork (SHADER-REDS-2): everything setTextureProperties sets, for a texture as for a uav - a
+            // texture's _data_type piece, _orig_pf_srgb, _is_integer and _is_signed stayed from every earlier
+            // binding, so a job shared by bindings of other slot counts (the VCT bounce injection, one job for
+            // every cascade) grew its piece map with each one and its key with it: one program parsed again under
+            // each new key.
+            propName.a( "_orig_pf_srgb" );  // uav0_orig_pf_srgb
+            removeProperty( propName.c_str() );
+            propName.resize( texturePropSize );
+
+            propName.a( "_is_integer" );  // uav0_is_integer
+            removeProperty( propName.c_str() );
+            propName.resize( texturePropSize );
+
+            propName.a( "_is_signed" );  // uav0_is_signed
+            removeProperty( propName.c_str() );
+            propName.resize( texturePropSize );
+
+            propName.a( "_data_type" );  // uav0_data_type
+            removePiece( propName.c_str() );
+            propName.resize( texturePropSize );
+
             // Note we're comparing pointers, not string comparison!
             if( propTexture == ComputeProperty::Uav )
             {
@@ -334,18 +355,6 @@ namespace Ogre
 
                 propName.a( "_height_with_lod" );  // uav0_height_with_lod
                 removeProperty( propName.c_str() );
-                propName.resize( texturePropSize );
-
-                propName.a( "_is_integer" );  // uav0_is_integer
-                removeProperty( propName.c_str() );
-                propName.resize( texturePropSize );
-
-                propName.a( "_is_signed" );  // uav0_is_signed
-                removeProperty( propName.c_str() );
-                propName.resize( texturePropSize );
-
-                propName.a( "_data_type" );  // uav0_data_type
-                removePiece( propName.c_str() );
                 propName.resize( texturePropSize );
             }
         }
