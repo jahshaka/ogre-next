@@ -580,6 +580,10 @@ namespace Ogre
                 // no use - uses its microcode now (outside mMutex)
                 if( bCached && shader )
                     GpuProgramManager::getSingleton()._jahMarkMicrocodeUsed( *shader );
+                // (Jahshaka, SHADER-REDS-2) read on EVERY parse, built or not: inside 7.7's read window a read
+                // made only when the program was not built yet split one program's read set by build order.
+                const bool bSkeleton = getProperty( kNoTid, HlmsBaseProp::Skeleton ) != 0;
+                const bool bPose = getProperty( kNoTid, HlmsBaseProp::Pose ) != 0;
                 if( !bCached )
                 {
                     HighLevelGpuProgramManager *gpuProgramManager =
@@ -607,10 +611,9 @@ namespace Ogre
                         gp->setParameter( "entry_point", "main" );
                     }
 
-                    gp->setSkeletalAnimationIncluded( getProperty( kNoTid, HlmsBaseProp::Skeleton ) !=
-                                                      0 );
+                    gp->setSkeletalAnimationIncluded( bSkeleton );
                     gp->setMorphAnimationIncluded( false );
-                    gp->setPoseAnimationIncluded( getProperty( kNoTid, HlmsBaseProp::Pose ) != 0 );
+                    gp->setPoseAnimationIncluded( bPose );
                     gp->setVertexTextureFetchRequired( false );
 
                     gp->load();
@@ -1178,6 +1181,9 @@ namespace Ogre
         // (Jahshaka, the use defect) as the synchronous parse's: a found program's microcode is used now
         if( request.mShader )
             GpuProgramManager::getSingleton()._jahMarkMicrocodeUsed( *request.mShader );
+        // (Jahshaka, SHADER-REDS-2) read on every parse (compileShader's note): one read set whatever the order
+        const bool bSkeleton = getProperty( tid, HlmsBaseProp::Skeleton ) != 0;
+        const bool bPose = getProperty( tid, HlmsBaseProp::Pose ) != 0;
         if( !request.mShader )
         {
             HighLevelGpuProgramManager *gpuProgramManager = HighLevelGpuProgramManager::getSingletonPtr();
@@ -1202,9 +1208,9 @@ namespace Ogre
                 gp->setParameter( "target", *mComputeShaderTarget );
                 gp->setParameter( "entry_point", "main" );
             }
-            gp->setSkeletalAnimationIncluded( getProperty( tid, HlmsBaseProp::Skeleton ) != 0 );
+            gp->setSkeletalAnimationIncluded( bSkeleton );
             gp->setMorphAnimationIncluded( false );
-            gp->setPoseAnimationIncluded( getProperty( tid, HlmsBaseProp::Pose ) != 0 );
+            gp->setPoseAnimationIncluded( bPose );
             gp->setVertexTextureFetchRequired( false );
             gp->load();
             request.mPrograms.push_back( gp );
