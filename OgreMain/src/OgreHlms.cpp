@@ -1614,20 +1614,20 @@ namespace Ogre
             if( !syntaxError )
             {
                 const IdString pieceName( argValues[0] );
+                // (Jahshaka, SHADER-REDS-2) the read window records the NAME of EVERY insert, the piece present or
+                // ABSENT: an absent piece is an input as an absent property is (the key holds the job's piece of that
+                // name or nothing), so a job that has it never takes a program built without it
+                if( Hlms::JahReadLog *log = mT[tid].jahReads )
+                {
+                    const uint32 name = pieceName.getU32Value();
+                    vector<uint32>::type::iterator at =
+                        std::lower_bound( log->pieces.begin(), log->pieces.end(), name );
+                    if( at == log->pieces.end() || *at != name )
+                        log->pieces.insert( at, name );
+                }
                 PiecesMap::const_iterator it = mT[tid].pieces.find( pieceName );
                 if( it != mT[tid].pieces.end() )
-                {
                     outBuffer += it->second;
-                    // (Jahshaka, SHADER-REDS-2) the read window records the NAME of each piece inserted
-                    if( Hlms::JahReadLog *log = mT[tid].jahReads )
-                    {
-                        const uint32 name = pieceName.getU32Value();
-                        vector<uint32>::type::iterator at =
-                            std::lower_bound( log->pieces.begin(), log->pieces.end(), name );
-                        if( at == log->pieces.end() || *at != name )
-                            log->pieces.insert( at, name );
-                    }
-                }
             }
             else
             {
