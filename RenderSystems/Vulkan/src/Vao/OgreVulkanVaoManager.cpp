@@ -1153,7 +1153,7 @@ namespace Ogre
                 //
                 // THE GATE IS THE ADDRESS FEATURE, NOT THE RAY TIER. It used to be
                 // hasRayQuery(), which made the addresses a property of ray tracing: a
-                // device brought up with rays off had none, so a shader reading geometry
+                // device brought up without ray query had none, so a shader reading geometry
                 // through an address needed a second code path for that case forever.
                 // The build-input bit stays on the ray tier's own question because that
                 // one really is an acceleration-structure usage and is illegal without

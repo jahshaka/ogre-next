@@ -871,7 +871,7 @@ namespace Ogre
             *lastNext = &rayQueryFeatures.descriptorIndexing;
             lastNext = &rayQueryFeatures.descriptorIndexing.pNext;
         }
-        // Jahshaka: chained on ITS OWN extension, so a no-rays device still gets
+        // Jahshaka: chained on ITS OWN extension, so a device without ray query still gets
         // addresses (the voxelizer reads the vertex/index pools through them).
         if( bWantBufferDeviceAddress )
         {
@@ -970,7 +970,7 @@ namespace Ogre
                 rayQueryFeatures.rayQuery.rayQuery = VK_TRUE;
             }
             // PUT THE ADDRESS BIT BACK ON ITS OWN QUESTION. It used to sit inside the
-            // ray-query arm above, which meant a device with rays OFF but addresses
+            // ray-query arm above, which meant a device without ray query but addresses
             // AVAILABLE was created with the feature DISABLED while
             // hasBufferDeviceAddress() answered true - so the pools got
             // VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT and

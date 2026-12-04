@@ -187,8 +187,8 @@ namespace Ogre
             /// Jahshaka: TRUE WHEN BUFFER DEVICE ADDRESSES ARE ON, WHICH IS NOT THE
             /// SAME QUESTION AS `enabled`. The two used to be one bit, and that made
             /// the whole feature a property of the ray-query tier: a device brought up
-            /// with rays OFF (the selftest's no-rays pose, a driver without
-            /// VK_KHR_ray_query, lavapipe) had no addresses either, so a compute job
+            /// without VK_KHR_ray_query (a driver without it,
+            /// lavapipe) had no addresses either, so a compute job
             /// that reads geometry through an address - the voxelizer - would have had
             /// to keep a second, non-address code path alive forever. Addresses are a
             /// plain buffer feature; they are enabled whenever the driver has them.
