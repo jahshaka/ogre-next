@@ -1021,6 +1021,22 @@
 
 			midf fShadow = shadowRoughness.x;
 
+			// JAHSHAKA (LAMP-SHADOW-1) - THE SUN'S MAPS ARE COUNTED IN THIS BRANCH TOO. The first directional's shadow
+			// comes from the G-buffer here, so DoDirectionalShadowMaps is not inserted - and its lookups are what
+			// advance CurrentShadowMap past the sun's maps (one per PSSM split, or one). Left at 0, every later
+			// shadowed light - each point and spot light, each casting directional after the first - read the
+			// SUN's first map as its own: a point light's dual paraboloid lookup landed mostly outside that
+			// rectangle and answered 1, the lamp lit through every caster in any pass that reads a prepass (the
+			// reflection's, the gather's) beside a casting sun (shadow.lamp_still_caster). The counter moves
+			// exactly as that piece moves it, under the same receive_shadows gate.
+			@property( receive_shadows )
+				@property( hlms_pssm_splits )
+					@add( CurrentShadowMap, hlms_pssm_splits )
+				@end @property( !hlms_pssm_splits && hlms_num_shadow_map_lights && hlms_lights_directional )
+					@add( CurrentShadowMap, 1 )
+				@end
+			@end
+
 			// JAHSHAKA fork 16d8e29d4 (was 0043) - THE PREPASS MUST HAND BACK THE ROUGHNESS IT WROTE.
 			//
 			// Upstream restores the roughness from the G-buffer only for a material
