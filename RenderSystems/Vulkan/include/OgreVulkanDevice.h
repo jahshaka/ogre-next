@@ -181,6 +181,10 @@ namespace Ogre
             VkPhysicalDeviceRayQueryFeaturesKHR rayQuery;
             VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddress;
             VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexing;
+            /// Jahshaka (PHOTON-S1 a): THE DRIVER's REPORT of the descriptor-indexing struct, kept
+            /// before the chain is trimmed to what is enabled (`descriptorIndexing` above is what
+            /// vkCreateDevice enables). pNext is null; all zero when the struct was not chained.
+            VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexingReported;
             /// True only when every extension the tier needs was found AND the
             /// driver reported both accelerationStructure and rayQuery.
             bool enabled;

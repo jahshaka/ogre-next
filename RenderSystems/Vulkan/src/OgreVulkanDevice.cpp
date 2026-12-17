@@ -940,10 +940,13 @@ namespace Ogre
         // Jahshaka (fork d014b064f (was 0038)): the query above FILLED these structs with
         // everything the driver can do, and this same chain is handed straight to
         // vkCreateDevice - so anything left set here is ENABLED. Keep exactly the
-        // four bits a ray-query tier needs and clear the rest, so enabling the tier
-        // cannot quietly change driver behaviour for the rest of the engine. The
-        // descriptor-indexing struct is chained but left entirely off: the extension
-        // is a dependency of VK_KHR_acceleration_structure, none of its features are.
+        // bits the engine uses and clear the rest, so enabling the tier cannot
+        // quietly change driver behaviour for the rest of the engine.
+        // Jahshaka (PHOTON-S1 a): the driver's report of the descriptor-indexing struct is
+        // kept before the clear (the engine prints it and refuses a device that lacks a bit
+        // it needs: RayPredicate.h, "descriptor-indexing").
+        rayQueryFeatures.descriptorIndexingReported = rayQueryFeatures.descriptorIndexing;
+        rayQueryFeatures.descriptorIndexingReported.pNext = 0;
         const bool bHasBufferDeviceAddress =
             bWantBufferDeviceAddress && rayQueryFeatures.bufferDeviceAddress.bufferDeviceAddress;
         rayQueryFeatures.enabled = bWantRayQuery && bHasBufferDeviceAddress &&
@@ -982,6 +985,34 @@ namespace Ogre
             // them silently, which is exactly why it has to be right here.
             if( bHasBufferDeviceAddress )
                 rayQueryFeatures.bufferDeviceAddress.bufferDeviceAddress = VK_TRUE;
+            // Jahshaka (PHOTON-S1 a): DESCRIPTOR INDEXING ON - the four bits a bindless read
+            // of texture arrays needs (one unsized, partially bound, variable-count binding of
+            // sampled images, indexed by nonuniformEXT), each only if the driver reported it.
+            // The struct is chained with the ray-query set (VK_KHR_acceleration_structure
+            // requires descriptorIndexing, and with it the first three bits: vk.xml's
+            // requirements, the spec's "Feature Requirements"); the variable count is not
+            // required by the spec. Update-after-bind stays OFF.
+            {
+                const VkPhysicalDeviceDescriptorIndexingFeatures &reported =
+                    rayQueryFeatures.descriptorIndexingReported;
+                VkPhysicalDeviceDescriptorIndexingFeatures &enable =
+                    rayQueryFeatures.descriptorIndexing;
+                enable.runtimeDescriptorArray = reported.runtimeDescriptorArray;
+                enable.shaderSampledImageArrayNonUniformIndexing =
+                    reported.shaderSampledImageArrayNonUniformIndexing;
+                enable.descriptorBindingPartiallyBound = reported.descriptorBindingPartiallyBound;
+                enable.descriptorBindingVariableDescriptorCount =
+                    reported.descriptorBindingVariableDescriptorCount;
+                LogManager::getSingleton().logMessage(
+                    String( "Vulkan: descriptor indexing enabled: runtimeDescriptorArray " ) +
+                    ( enable.runtimeDescriptorArray ? "1" : "0" ) +
+                    ", shaderSampledImageArrayNonUniformIndexing " +
+                    ( enable.shaderSampledImageArrayNonUniformIndexing ? "1" : "0" ) +
+                    ", descriptorBindingPartiallyBound " +
+                    ( enable.descriptorBindingPartiallyBound ? "1" : "0" ) +
+                    ", descriptorBindingVariableDescriptorCount " +
+                    ( enable.descriptorBindingVariableDescriptorCount ? "1" : "0" ) );
+            }
             LogManager::getSingleton().logMessage(
                 String( "Vulkan: hardware ray query " ) +
                 ( rayQueryFeatures.enabled
