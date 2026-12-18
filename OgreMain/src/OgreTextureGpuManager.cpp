@@ -331,6 +331,7 @@ namespace Ogre
 
         while( itor != endt )
         {
+            itor->masterTexture->notifyAllListenersTextureChanged( TextureGpuListener::Deleted );
             delete itor->masterTexture;
             ++itor;
         }
@@ -658,6 +659,7 @@ namespace Ogre
                              "TextureGpuManager::destroyTexture" );
             }
 
+            itor->masterTexture->notifyAllListenersTextureChanged( TextureGpuListener::Deleted );
             delete itor->masterTexture;
             mTexturePool.erase( itor );
         }
@@ -2210,7 +2212,9 @@ namespace Ogre
 
         if( texturePool->empty() && !texturePool->manuallyReserved )
         {
-            // Destroy the pool if it's no longer needed
+            // Destroy the pool if it's no longer needed. Its master's listeners hear Deleted first,
+            // as destroyTextureImmediate's textures do (Jahshaka: a listener on a master dangled).
+            texturePool->masterTexture->notifyAllListenersTextureChanged( TextureGpuListener::Deleted );
             delete texturePool->masterTexture;
             TexturePoolList::iterator itPool = mTexturePool.begin();
             TexturePoolList::iterator enPool = mTexturePool.end();
