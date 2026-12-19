@@ -131,6 +131,18 @@
 	@property( emissive_map )
 		#define SampleEmissive( tex, sampler, uv, arrayIdx ) OGRE_SampleArray2DF16( tex, sampler, uv, arrayIdx ) @property( emissive_map_grayscale ).rrr@end
 	@end
+	@property( texture_mip_bias )
+	@property( syntax == glslvk )
+		// JAHSHAKA (UPSCALER-U1 e): THE RENDER SCALE's MIP BIAS. This pass draws below the display's resolution
+		// (CompositorPassSceneDef::mTextureMipBias, log2 of the scale): every material texture read, all of which
+		// go through OGRE_SampleArray2DF16 (the maps above, the detail maps, the normal map), takes the bias on its
+		// level of detail so the picture keeps the texture detail of the display it is upscaled to. Vulkan GLSL
+		// only: the property is set only by a host that asks for it. A derived Hlms that redirects this macro (an
+		// explicit-gradient decode) applies the bias in its own redirect.
+		#undef OGRE_SampleArray2DF16
+		#define OGRE_SampleArray2DF16( tex, sampler, uv, arrayIdx ) midf4_c( texture( sampler2DArray( tex, sampler ), vec3( uv, arrayIdx ), passBuf.textureMipBias ) )
+	@end
+	@end
 	@property( use_envprobe_map )
 		@property( syntax == metal )
 			#define SampleEnvProbe( tex, sampler, uv, lod ) OGRE_SampleLevelF16( tex, sampler, float3( uv ), lod )

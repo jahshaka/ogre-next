@@ -235,6 +235,9 @@ CONST_BUFFER_STRUCT_BEGIN( PassBuffer, 0 )
 
 #define aspectRatio			aspectRatio_planarReflNumMips_unused2.x
 #define planarReflNumMips	aspectRatio_planarReflNumMips_unused2.y
+@property( texture_mip_bias )
+#define textureMipBias		aspectRatio_planarReflNumMips_unused2.z
+@end
 }
 CONST_BUFFER_STRUCT_END( passBuf );
 
