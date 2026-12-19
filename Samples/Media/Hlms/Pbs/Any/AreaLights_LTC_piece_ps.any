@@ -308,7 +308,13 @@ for( int i=0; i<floatBitsToInt( light2Buf.numAreaLtcLights ); ++i )
 		@insertpiece( obbRestraintTestLtc )
 		@insertpiece( andObjAreaLtcLightMaskCmp ) )
 	{
-		float2 ltcUV = float2( pixelData.roughness, sqrt(1.0 - pixelData.NdotV) );
+		// Jahshaka (PHOTON-S0Q): THE TABLE IS INDEXED BY THE PERCEPTUAL ROUGHNESS r, its lobe's GGX alpha = r squared
+		// (ltcMatrix0.dds itself: at normal incidence its inverse matrix's w is 2 r squared, the reflected lobe's width
+		// 2 alpha), as the published fit is. Under perceptual_roughness pixelData.roughness is the ALPHA, so upstream's
+		// lookup drew a material of roughness r with the lobe and amplitude of roughness r squared (1.4x the specular
+		// at r 0.9). The lookup reads THE LOBE's perceptual roughness, the one the punctual lights and the
+		// environment's split DFG evaluate (the geometric anti-aliasing's widening included).
+		float2 ltcUV = float2( float( @insertpiece( jahLobePerceptualRoughness ) ), sqrt(1.0 - pixelData.NdotV) );
 		ltcUV = ltcUV * LUT_SCALE + LUT_BIAS;
 
 		midf4 ltc0 = OGRE_SampleArray2DLevelF16( ltcMatrix, ltcSampler, ltcUV, 0, 0 );
