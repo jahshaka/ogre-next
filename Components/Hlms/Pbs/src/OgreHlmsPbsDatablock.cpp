@@ -633,6 +633,9 @@ namespace Ogre
         if( mWorkflow != workflow )
         {
             mWorkflow = static_cast<uint8>( workflow );
+            // JAHSHAKA fork (PHOTON-S1 d): a permutation change is an upload too - a copy of the record taken
+            // at upload (the engine's material table) must never hold a stale permutation. Same below.
+            scheduleConstBufferUpdate();
             flushRenderables();
         }
     }
@@ -746,6 +749,7 @@ namespace Ogre
         if( mUvSource[sourceType] != uvSet )
         {
             mUvSource[sourceType] = uvSet;
+            scheduleConstBufferUpdate();   // JAHSHAKA fork (PHOTON-S1 d): see setWorkflow
             flushRenderables();
         }
     }
@@ -873,8 +877,15 @@ namespace Ogre
     void HlmsPbsDatablock::setAlphaTest( CompareFunction compareFunction, bool shadowCasterOnly,
                                          bool useAlphaFromTextures )
     {
+        const CompareFunction prevCmp = getAlphaTest();
         HlmsDatablock::setAlphaTest( compareFunction, shadowCasterOnly, useAlphaFromTextures );
-        if( useAlphaFromTextures != mUseAlphaFromTextures )
+        const bool bCmpChanged = prevCmp != getAlphaTest();
+        const bool bFromTexturesChanged = useAlphaFromTextures != mUseAlphaFromTextures;
+        // JAHSHAKA fork (PHOTON-S1 d): see setWorkflow (the compare and alpha-from-textures are the record's
+        // permutation; the caster-only flag is not)
+        if( bCmpChanged || bFromTexturesChanged )
+            scheduleConstBufferUpdate();
+        if( bFromTexturesChanged )
         {
             mUseAlphaFromTextures = useAlphaFromTextures;
             flushRenderables();
@@ -1017,6 +1028,7 @@ namespace Ogre
         if( mUseDiffuseMapAsGrayscale != bUseDiffuseMapAsGrayscale )
         {
             mUseDiffuseMapAsGrayscale = bUseDiffuseMapAsGrayscale;
+            scheduleConstBufferUpdate();   // JAHSHAKA fork (PHOTON-S1 d): see setWorkflow
             flushRenderables();
         }
     }
