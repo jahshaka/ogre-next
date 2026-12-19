@@ -179,6 +179,18 @@ namespace Ogre
             @see LodStrategy::lodSet. */
         Real mLodHysteresis;
 
+        /** JAHSHAKA (UPSCALER-U1 e): THIS PASS'S MATERIAL TEXTURE MIP BIAS, added to the level of detail of
+            every material texture read of HlmsPbs (and the Hlms derived from it) in this pass. 0 (the
+            default) is upstream's behaviour: the property texture_mip_bias stays unset and the shaders
+            compute what upstream's do.
+
+            A pass drawn at an internal resolution s times the display's (a render scale, upscaled after)
+            sets log2(s): its pixels are 1/s times larger, so the hardware's level of detail is log2(1/s)
+            coarser than the display would sample, and the bias puts it back - the picture keeps the
+            texture detail of the display it is upscaled to. Per pass, like mLodHysteresis: a shadow
+            map, a probe face or a reflector in the same frame keeps its own 0. */
+        float mTextureMipBias;
+
         /// When true, will render in instanced stereo mode, thus outputting left & right eyes
         /// at the same time
         bool mInstancedStereo;
@@ -248,6 +260,7 @@ namespace Ogre
             mUpdateLodLists( true ),
             mLodBias( 1.0f ),
             mLodHysteresis( 0.0f ),  // JAHSHAKA (fork 5230c9390+8282f6d70 (was 0075)): upstream by default
+            mTextureMipBias( 0.0f ),  // JAHSHAKA (UPSCALER-U1 e): upstream by default
             mInstancedStereo( false ),
             mReuseCullData( false ),
             mFlushCommandBuffersAfterShadowNode( false ),

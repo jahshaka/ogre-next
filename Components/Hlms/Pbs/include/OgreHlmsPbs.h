@@ -614,6 +614,8 @@ namespace Ogre
         static const IdString IndustryCompatible;
         static const IdString PerceptualRoughness;
         static const IdString HasPlanarReflections;
+        /// JAHSHAKA (UPSCALER-U1 e): CompositorPassSceneDef::mTextureMipBias is not 0 in this pass
+        static const IdString TextureMipBias;
 
         static const IdString NumPassConstBuffers;
 

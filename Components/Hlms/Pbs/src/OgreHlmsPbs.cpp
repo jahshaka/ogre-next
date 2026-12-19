@@ -90,6 +90,7 @@ namespace Ogre
     const IdString PbsProperty::IndustryCompatible = IdString( "industry_compatible" );
     const IdString PbsProperty::PerceptualRoughness = IdString( "perceptual_roughness" );
     const IdString PbsProperty::HasPlanarReflections = IdString( "has_planar_reflections" );
+    const IdString PbsProperty::TextureMipBias = IdString( "texture_mip_bias" );  // JAHSHAKA (UPSCALER-U1 e)
 
     const IdString PbsProperty::NumPassConstBuffers = IdString( "num_pass_const_buffers" );
 
@@ -1778,6 +1779,12 @@ namespace Ogre
         const bool isInstancedStereo = passSceneDef && passSceneDef->mInstancedStereo;
         if( isInstancedStereo )
             setProperty( kNoTid, HlmsBaseProp::VPos, 1 );
+        // JAHSHAKA (UPSCALER-U1 e): a pass drawn below the display's resolution biases its material textures' level
+        // of detail (CompositorPassSceneDef::mTextureMipBias; the value rides the pass buffer, so the permutation
+        // only knows "biased or not" and a pass at full resolution generates the code it always did). Never a
+        // caster's: a shadow map is not drawn at the internal resolution.
+        if( !casterPass && passSceneDef && passSceneDef->mTextureMipBias != 0.0f )
+            setProperty( kNoTid, PbsProperty::TextureMipBias, 1 );
 
         mAtmosphere = sceneManager->getAtmosphere();
 
@@ -2488,7 +2495,9 @@ namespace Ogre
 #else
                 *passBufferPtr++ = 0.0f;
 #endif
-                *passBufferPtr++ = 0.0f;
+                // JAHSHAKA (UPSCALER-U1 e): .z = textureMipBias (the struct's #define), read only under the
+                // property texture_mip_bias; 0 in every other pass.
+                *passBufferPtr++ = passSceneDef ? static_cast<float>( passSceneDef->mTextureMipBias ) : 0.0f;
                 *passBufferPtr++ = 0.0f;
 
                 // float2 invWindowRes + float2 windowResolution;
