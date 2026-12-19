@@ -1017,6 +1017,7 @@ namespace Ogre
         if( mUseEmissiveAsLightmap != bUseEmissiveAsLightmap )
         {
             mUseEmissiveAsLightmap = bUseEmissiveAsLightmap;
+            scheduleConstBufferUpdate();   // JAHSHAKA fork (PHOTON-S1 d): see setWorkflow
             flushRenderables();
         }
     }
