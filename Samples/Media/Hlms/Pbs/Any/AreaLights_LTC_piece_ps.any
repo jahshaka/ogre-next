@@ -376,7 +376,14 @@ for( int i=0; i<floatBitsToInt( light2Buf.numAreaLtcLights ); ++i )
 		@insertpiece( custom_ps_areaLtcVisibility )
 
 		finalColour += midf3_c( light2Buf.areaLtcLights[i].diffuse.xyz ) * ltcDiffuse * jahLtcDiffuseLobe * pixelData.diffuse.xyz;
-		finalColour += midf3_c( light2Buf.areaLtcLights[i].specular.xyz ) * ltcSpecular * pixelData.specular.xyz;
+		// Jahshaka (PHOTON-S0Q): THE SPECULAR's 1 / pi. Both colours are packed times the power scale, and the diffuse
+		// line reads the light's RADIANCE as that colour / pi (kD = albedo / pi times the form factor: a white Lambert
+		// face lit to the radiance times its form factor), as the punctual BRDF divides its specular by pi inside G.
+		// ltcSpecular is already the lobe's whole integral of BRDF times cosine over the polygon (the fit's amplitude
+		// ltc1 is the lobe's directional albedo), so nothing removed the pi and the specular read pi times the light
+		// the diffuse reads. The same radiance times that integral, as the environment's split DFG takes its radiance.
+		finalColour += midf3_c( light2Buf.areaLtcLights[i].specular.xyz ) * ltcSpecular * pixelData.specular.xyz *
+					   _h( 0.318309886f );
 	}
 }
 @end
